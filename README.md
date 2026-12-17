@@ -3,7 +3,7 @@
 Lista de espera para el baño compartido que funciona en tu **red local**, sin dominio, sin cuentas y sin conexión a internet. Cada persona entra desde el navegador de su móvil u ordenador, se apunta a la fila y recibe un aviso cuando el baño queda libre y le toca.
 
 - **Repositorio:** [github.com/MulticoreCL/bano-libre](https://github.com/MulticoreCL/bano-libre)
-- **App online:** [bano-libre.onrender.com](https://bano-libre.onrender.com) (plan gratuito de Render: puede tardar unos segundos en despertar tras inactividad y el estado se reinicia si el servicio se reinicia o redespliega)
+- **App online:** [bano-libre.onrender.com](https://bano-libre.onrender.com) (plan gratuito de Render: puede tardar unos segundos en despertar tras inactividad y el estado, incluida la clasificación, se reinicia si el servicio se reinicia o redespliega)
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/MulticoreCL/bano-libre)
 
@@ -113,9 +113,9 @@ Este proyecto ya está publicado en [MulticoreCL/bano-libre](https://github.com/
 3. Entra en [Render](https://render.com), conecta tu cuenta de GitHub y elige **New → Blueprint**. Selecciona el repositorio `bano-libre`: Render leerá `render.yaml` y solo tendrás que pulsar **Apply**.
    - Si prefieres crear el servicio a mano (**New → Web Service**): *Runtime* Node, *Build Command* `npm install --omit=dev --no-audit --no-fund`, *Start Command* `node server.js`, *Health Check Path* `/healthz`.
 4. Cuando termine el despliegue, Render te dará una URL HTTPS del tipo `https://bano-libre.onrender.com`. Esa es la dirección que compartes; funciona desde cualquier red, sin dominio propio y con HTTPS (por lo que también funcionan las notificaciones del navegador).
-5. Cada `git push` a `main` vuelve a desplegar automáticamente.
+5. Para desplegar nuevos cambios: si el servicio está conectado al repositorio mediante la GitHub App de Render (*Settings → Build → Source → Edit*), cada `git push` a `main` se despliega automáticamente. Si se creó desde la URL pública del repositorio sin esa integración, entra en el panel del servicio y pulsa **Manual Deploy → Deploy latest commit**.
 
-**Importante sobre el plan gratuito de Render:** el servicio se duerme tras un rato sin visitas (la primera carga puede tardar unos segundos) y no incluye disco persistente. El ocupante y la cola se guardan en `data/state.json`, así que se reinician si el servicio se duerme, se reinicia o se redespliega. Para un uso diario fiable:
+**Importante sobre el plan gratuito de Render:** el servicio se duerme tras un rato sin visitas (la primera carga puede tardar unos segundos) y no incluye disco persistente. El ocupante, la cola, los usuarios registrados y sus puntos se guardan en `data/state.json`, así que se reinician si el servicio se duerme, se reinicia o se redespliega. Para un uso diario fiable:
 - usa un plan con disco persistente: añade un disco montado en `/var/data` y define la variable `DATA_FILE=/var/data/state.json`; o
 - usa un VPS pequeño con Docker (`docker build -t bano-libre . && docker run -d -p 3000:3000 -v bano-data:/app/data bano-libre`), que no se duerme y conserva el volumen; o
 - mantén la versión de red local, que no depende de internet ni de terceros.
