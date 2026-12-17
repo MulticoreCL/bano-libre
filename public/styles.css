@@ -244,6 +244,64 @@ svg {
   animation: connBlink 1s ease-in-out infinite;
 }
 
+.lang-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.72);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+
+.lang-btn {
+  appearance: none;
+  display: inline-grid;
+  place-items: center;
+  min-width: 30px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: #526777;
+  font-size: 0.72rem;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: background 0.2s, color 0.2s, box-shadow 0.2s;
+}
+
+.lang-btn:hover {
+  background: rgba(15, 118, 110, 0.08);
+  color: #0f2531;
+}
+
+.lang-btn[aria-pressed="true"] {
+  background: var(--teal-700);
+  color: #fff;
+  box-shadow: 0 6px 12px -8px rgba(15, 118, 110, 0.7);
+}
+
+.lang-btn:focus-visible {
+  outline: 2px solid var(--teal-700);
+  outline-offset: 2px;
+}
+
+.lang-switch--modal {
+  position: absolute;
+  top: 18px;
+  right: 18px;
+  background: #f4f8f9;
+  border-color: #dfe8ec;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
 .alerts-btn {
   appearance: none;
   display: inline-flex;
@@ -2826,6 +2884,7 @@ svg {
 }
 
 .modal-card {
+  position: relative;
   padding: 30px 28px 26px;
 }
 
@@ -3205,10 +3264,10 @@ svg {
 @media (max-width: 640px) {
   .topbar {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     grid-template-areas:
-      "brand profile"
-      "conn alerts";
+      "brand brand profile"
+      "conn lang alerts";
     align-items: center;
     gap: 10px 8px;
     padding: 16px 18px 14px;
@@ -3216,6 +3275,11 @@ svg {
 
   .brand {
     grid-area: brand;
+  }
+
+  .lang-switch {
+    grid-area: lang;
+    justify-self: center;
   }
 
   .brand-mark {
@@ -3443,14 +3507,30 @@ svg {
     max-width: 62px;
   }
 
+  .topbar {
+    column-gap: 5px;
+  }
+
   .alerts-btn {
-    padding: 8px 11px;
-    font-size: 0.76rem;
+    gap: 6px;
+    padding: 8px 9px;
+    font-size: 0.72rem;
   }
 
   .conn-pill {
-    padding: 8px 10px;
-    font-size: 0.72rem;
+    gap: 5px;
+    padding: 8px 9px;
+    font-size: 0.7rem;
+  }
+
+  .lang-switch {
+    padding: 2px;
+  }
+
+  .lang-btn {
+    min-width: 26px;
+    height: 26px;
+    font-size: 0.68rem;
   }
 }
 

@@ -1,6 +1,6 @@
 # Baño Libre
 
-Lista de espera para el baño compartido que funciona en tu **red local**, sin dominio, sin cuentas y sin conexión a internet. Cada persona entra desde el navegador de su móvil u ordenador, se apunta a la fila y recibe un aviso cuando el baño queda libre y le toca.
+Lista de espera para el baño compartido que funciona en tu **red local**, sin dominio, sin cuentas y sin conexión a internet. Cada persona entra desde el navegador de su móvil u ordenador, se apunta a la fila y recibe un aviso cuando el baño queda libre y le toca. La interfaz está disponible en **español (por defecto) e inglés**.
 
 - **Repositorio:** [github.com/MulticoreCL/bano-libre](https://github.com/MulticoreCL/bano-libre)
 - **App online:** [bano-libre.onrender.com](https://bano-libre.onrender.com) (plan gratuito de Render: puede tardar unos segundos en despertar tras inactividad y el estado, incluida la clasificación, se reinicia si el servicio se reinicia o redespliega)
@@ -20,7 +20,8 @@ Lista de espera para el baño compartido que funciona en tu **red local**, sin d
 - **Turnos ordenados**: solo una persona ocupa el baño a la vez. Si está libre y no hay fila, cualquiera puede ocuparlo; si hay fila, entra primero quien esté a la cabeza.
 - **Baños privados permanentes**: crea tu propia sala con un **código aleatorio de 6 caracteres alfanuméricos** y un enlace fijo `/sala/CODIGO`. Cada sala tiene su propio baño, cola, alarmas, usuarios y clasificación, independientes del baño público. Puedes crear hasta 10 salas por usuario, verlas en «Mis baños privados» y entrar con el enlace o escribiendo el código.
 - **Compartir por WhatsApp, redes sociales y email**: botones para **WhatsApp, X, Facebook, Telegram, LinkedIn y Email**, además de «Copiar enlace» y el panel nativo de compartir del móvil. Funcionan en el baño público y en cada sala privada, incluyendo el código y el enlace correctos.
-- **Minijuego en móvil**: al ocupar el baño o entrar en la cola desde el móvil aparece **«Saltarín del Baño»** en un panel inferior del **100% del ancho y proporción cuadrada**, con una **X** para cerrarlo. Se juega tocando la pantalla.
+- **Selector de idioma español e inglés**: botones **ES / EN** en la barra superior y en el diálogo de nombre. Español por defecto; la elección se recuerda en el navegador y traduce al instante toda la interfaz, avisos, diálogos, enlaces para compartir, salas privadas y el minijuego.
+- **Minijuego en móvil**: al ocupar el baño o entrar en la cola desde el móvil aparece **«Saltarín del Baño»** en un panel inferior del **100% del ancho y proporción cuadrada**, con una **X** para cerrarlo. Se juega tocando la pantalla y cambia de idioma junto con la app.
 - **Aviso de turno**: cuando el baño queda libre y te toca, recibes un aviso persistente con botón «Entrar ahora», una campanilla y, si el navegador lo permite, una notificación.
 - **Temporizador visible para todos**: quien ocupa el baño lo ve en grande; el resto también sabe cuánto tiempo lleva.
 - **Alarmas por tiempo** (suenan en el dispositivo de quien está usando el baño):
@@ -196,6 +197,20 @@ Baño Libre no tiene login: cualquier persona que tenga la URL puede ocupar el b
 - **Más opciones**: usa el panel nativo de compartir del dispositivo (`navigator.share`) cuando el navegador lo soporta (habitualmente móviles por HTTPS).
 - La tarjeta **«Comparte este baño»** se adapta automáticamente al baño público (`/`) o a la sala privada en la que estés (`/sala/CODIGO`).
 
+## Idioma: español e inglés
+
+<p align="center">
+  <img src="docs/captura-ingles.png" alt="Baño Libre en inglés: barra superior con el selector ES/EN y el baño ocupado por Ana" width="720">
+</p>
+
+- **Español por defecto**: la app arranca siempre en español, aunque el navegador esté configurado en otro idioma. El selector **ES / EN** está en la barra superior y también dentro del diálogo de nombre, para poder cambiar de idioma antes de registrarse.
+- **Cambio inmediato y sin recargar**: al pulsar **EN** o **ES** se traducen al vuelo el estado del baño, el temporizador y la cuenta atrás de puntos, la lista de espera, las tarjetas de avisos, la clasificación, los botones, los diálogos de confirmación, los avisos emergentes, los títulos de pestaña, los atributos `aria-label`/`title` y el bloque `<html lang="…">`.
+- **Se recuerda la preferencia**: el idioma se guarda en `localStorage` (`banoLibre.lang`) y se mantiene al recargar, al entrar en una sala privada y al volver más tarde. Si no hay preferencia guardada o no es válida, se usa español.
+- **Compartir y salas privadas**: los textos de WhatsApp, X, Telegram, Email y el panel nativo cambian de idioma, y los enlaces siguen apuntando al baño público o a la sala privada actual con su código. Los nombres de sala se muestran como «Baño privado de Ana» o «Private bathroom of Ana» según el idioma activo, y las fechas de «Mis baños privados» usan el idioma seleccionado.
+- **Errores traducidos**: en inglés los errores de la API se traducen por su código (`NAME_TAKEN`, `ROOM_LIMIT`, `OCCUPIED`, etc.); en español se conserva el mensaje detallado del servidor.
+- **Minijuego bilingüe**: el juego recibe el idioma por `postMessage` y cambia en vivo sin recargarse ni perder la partida (si estaba en marcha, se pausa al pulsar fuera del iframe, como cualquier pérdida de foco). Si el juego se carga con la app en inglés, el iframe usa `/juego/saltarin.html?lang=en`; también se puede abrir el juego suelto con `?lang=en`.
+- **Sin cambios en el servidor**: el idioma es una preferencia del cliente. Los nombres, puntos, salas y códigos se guardan igual, y cada dispositivo puede usar un idioma distinto dentro del mismo baño.
+
 ## Minijuego móvil: «Saltarín del Baño»
 
 <p align="center">
@@ -207,7 +222,7 @@ Baño Libre no tiene login: cualquier persona que tenga la URL puede ocupar el b
 - El juego está integrado en un iframe local (`/juego/saltarin.html`) con el modo incrustado activado: sin cabecera ni pie propios, sin scroll interno y con el HUD (sonido y pausa) desplazado para dejar sitio a la **X**.
 - La **X** superior derecha cierra el juego, elimina el iframe (deteniendo la partida y su audio) y lo recuerda mientras sigas en el baño o en la cola (incluso si recargas la página). Al salir del baño o de la cola, ese recuerdo se limpia y el juego vuelve a aparecer la próxima vez que ocupes el baño o te pongas en fila.
 - El minijuego se juega tocando la pantalla (salto; mantén pulsado para saltar más alto). Los avisos de la app (toasts) se colocan por encima del juego para que sigan siendo visibles.
-- El archivo original está en `public/juego/saltarin.html` y funciona sin internet.
+- El archivo original está en `public/juego/saltarin.html` y funciona sin internet. El juego está en español por defecto y en inglés con `?lang=en`; cuando cambias ES/EN en la app, el iframe recibe el idioma por `postMessage` y traduce inicio, HUD, pausa, fin de partida, avisos y textos accesibles sin recargarse.
 
 ## Sonido y notificaciones: lo que conviene saber
 
@@ -223,7 +238,7 @@ Baño Libre no tiene login: cualquier persona que tenga la URL puede ocupar el b
 - Los archivos de estado antiguos (sin usuarios, puntos ni salas) se migran automáticamente: los nombres se recortan a 15 caracteres, se deduplican, se crean las fichas de usuario y las salas privadas empiezan vacías.
 - Si se reinicia el servidor, se recuperan el baño público, las salas privadas, el temporizador (desde su hora de inicio) y todas las clasificaciones.
 - Para dejar la app como nueva (incluidas la clasificación y las salas privadas): detén el servidor, borra `data/state.json` y vuelve a iniciar.
-- El nombre, el identificador anónimo del dispositivo y el cierre del minijuego mientras estás activo se guardan en `localStorage`/`sessionStorage` del navegador.
+- El nombre, el identificador anónimo del dispositivo, el idioma (`banoLibre.lang`) y el cierre del minijuego mientras estás activo se guardan en `localStorage`/`sessionStorage` del navegador.
 - En el plan gratuito de Render el sistema de archivos es efímero: al dormirse o redesplegar se pierden el estado, los puntos y las salas privadas. Para que las salas sean realmente permanentes en la nube, usa un disco persistente (`DATA_FILE`) o un VPS.
 - No hay cuentas ni contraseñas. Está pensada para una red local de confianza.
 
@@ -254,11 +269,13 @@ Las pruebas usan `node:test` (incluido en Node.js) y cubren:
 - Persistencia en disco de usuarios y puntos, recuperación tras reiniciar, archivo corrupto y migración de estados antiguos sin usuarios.
 - SSE en tiempo real: estado, clasificación, alarmas de 10/20/21 y cancelación de alarmas al salir o ser liberado.
 - Baños privados: creación con código aleatorio de 6 caracteres alfanuméricos y único, enlace `/sala/CODIGO`, límite de 10 salas por propietario, listado de salas propias, aislamiento de estado/usuarios/puntos/clasificación, SSE y alarmas independientes por sala, persistencia y validaciones.
-- Archivos estáticos, cabeceras, ruta `/sala/CODIGO`, minijuego incrustado `/juego/saltarin.html`, iconos de Creative Commons y protección contra *path traversal*.
+- Archivos estáticos, cabeceras, ruta `/sala/CODIGO`, minijuego incrustado `/juego/saltarin.html`, selector de idioma (`/i18n.js`, botones ES/EN y diccionarios español/inglés), iconos de Creative Commons y protección contra *path traversal*.
 
 Además, durante el desarrollo se verificó la interfaz real con Chromium/Playwright: varios usuarios simultáneos, registro con contador 15/15, rechazo de nombres duplicados, vista previa de puntos en vivo, toasts de puntuación, clasificación en escritorio y móvil (390 px y 320 px), vistas sin desbordes, recarga conservando nombre y puntos, campanilla de turno, notificaciones con permiso y el motor de sonido con reloj de audio simulado (un pitido de 5 s a los 10 min, dos pitidos de 5 s separados 0,7 s a los 20 min, alarma continua a los 21 min y corte inmediato al marcar salida).
 
 Flujos adicionales verificados: creación de salas privadas y código aleatorio, enlaces de compartir para WhatsApp/X/Facebook/Telegram/LinkedIn/Email, copia real al portapapeles, aislamiento entre sala privada y baño público, entrada por enlace y por código, «Mis baños privados», pantalla de sala no encontrada y minijuego móvil (panel 100% ancho y cuadrado, X de cierre, recuerdo del cierre al recargar, reaparición al volver a entrar, aparición al entrar en cola, sin carga en escritorio).
+
+Flujo de idioma verificado en Chromium: la app carga en español aunque el navegador esté en inglés; el selector del diálogo de nombre cambia toda la interfaz a inglés (incluidos metadatos, `aria-label`, compartir y «Mis baños privados»); el idioma persiste al recargar y se cambia al vuelo desde la barra superior; el baño privado traduce nombre del dueño, código, clasificación y enlaces para compartir; la sala inexistente muestra el error en inglés; y en móvil el minijuego cambia en vivo entre ES/EN por `postMessage` (mismo iframe, sin recargar), nace directamente en inglés con `?lang=en` al recargar y traduce HUD, pausa y cierre.
 
 ## Estructura del proyecto
 
@@ -266,9 +283,10 @@ Flujos adicionales verificados: creación de salas privadas y código aleatorio,
 bano-libre/
 ├─ server.js              Servidor HTTP + API + SSE + persistencia (sin dependencias)
 ├─ public/
-│  ├─ index.html          Interfaz en español
+│  ├─ index.html          Interfaz (español por defecto, inglés)
+│  ├─ i18n.js             Diccionarios de traducción ES/EN
 │  ├─ styles.css          Diseño adaptable (escritorio y móvil)
-│  ├─ app.js              Estado en tiempo real, turnos, puntos, salas, compartir, sonido y minijuego
+│  ├─ app.js              Estado en tiempo real, turnos, puntos, salas, compartir, idioma, sonido y minijuego
 │  ├─ icon.svg            Icono de la app
 │  ├─ juego/
 │  │  └─ saltarin.html    Minijuego «Saltarín del Baño» en modo incrustado cuadrado
@@ -297,6 +315,7 @@ bano-libre/
 - **La alarma continua es un tono alterno**, no un pitido plano infinito: resulta más audible y menos dañino para el oído, y se mantiene sonando sin parar hasta la salida.
 - **Salas privadas sin contraseña.** El código de 6 caracteres y el enlace `/sala/CODIGO` son la llave de acceso; cualquiera que los conozca puede entrar. No se listan salas ajenas ni se mezclan sus datos con las demás. En el plan gratuito de Render las salas se pierden al reiniciar el servicio; para permanencia real en la nube hace falta un disco persistente o un VPS.
 - **Minijuego solo en móvil (≤ 700 px).** Se carga en un iframe local al ocupar el baño o entrar en la cola; la X lo cierra y lo recuerda mientras sigas activo. No se muestra en escritorio ni en orientación horizontal ancha, y al cerrarlo se destruye el iframe para detener también su audio.
+- **Idioma en el cliente, español por defecto.** La preferencia vive en `localStorage`; no se detecta automáticamente el idioma del navegador para que el valor por defecto sea siempre español. El servidor no necesita cambios: sigue guardando los mismos datos y devolviendo códigos de error, que el cliente traduce en inglés.
 - **Licencia CC BY-ND 4.0.** El proyecto se distribuye bajo Creative Commons Atribución-SinDerivadas 4.0 Internacional; se debe mantener la atribución a Multicore.cl y no se permite distribuir versiones modificadas. Los iconos de marca de redes sociales provienen de Simple Icons (CC0) y los de Creative Commons son los oficiales de Creative Commons.
 
 ## Licencia

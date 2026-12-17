@@ -8,6 +8,7 @@
   <title>Baño Libre · Lista de espera</title>
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
+  <script src="/i18n.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -146,21 +147,25 @@
   </svg>
 
   <header class="topbar">
-    <a class="brand" href="/" aria-label="Baño Libre, inicio">
+    <a class="brand" href="/" aria-label="Baño Libre, inicio" data-i18n-aria-label="brand.aria">
       <span class="brand-mark" aria-hidden="true">
         <svg class="icon"><use href="#i-toilet"></use></svg>
       </span>
       <span class="brand-text">
         <span class="brand-name">Baño Libre</span>
-        <span class="brand-tag">Lista de espera</span>
+        <span class="brand-tag" data-i18n="brand.tag">Lista de espera</span>
       </span>
     </a>
 
     <div class="topbar-actions">
-      <span class="conn-pill" id="conn-pill" data-state="connecting" role="status" title="Conexión en tiempo real con el servidor">
+      <span class="conn-pill" id="conn-pill" data-state="connecting" role="status" title="Conexión en tiempo real con el servidor" data-i18n-title="conn.title">
         <span class="conn-dot" aria-hidden="true"></span>
-        <span id="conn-text">Conectando…</span>
+        <span id="conn-text" data-i18n="conn.connecting">Conectando…</span>
       </span>
+      <div class="lang-switch" id="lang-switch" role="group" aria-label="Idioma" data-i18n-aria-label="lang.group">
+        <button class="lang-btn" type="button" data-lang="es" aria-pressed="true" title="Español">ES</button>
+        <button class="lang-btn" type="button" data-lang="en" aria-pressed="false" title="English">EN</button>
+      </div>
       <button class="alerts-btn" id="alerts-btn" type="button" data-state="idle" title="Activar sonido y notificaciones">
         <svg class="icon" aria-hidden="true"><use id="alerts-icon-use" href="#i-bell"></use></svg>
         <span id="alerts-label">Activar avisos</span>
@@ -169,31 +174,31 @@
         <span class="avatar" id="profile-avatar" aria-hidden="true">?</span>
         <span class="profile-chip__name" id="profile-name">Tú</span>
         <svg class="icon icon--xs" aria-hidden="true"><use href="#i-pencil"></use></svg>
-        <span class="sr-only">Cambiar mi nombre</span>
+        <span class="sr-only" id="profile-sr">Cambiar mi nombre</span>
       </button>
     </div>
   </header>
 
   <main class="layout" id="main-layout">
-    <section class="room-context" id="room-context" hidden aria-label="Información de la sala privada">
+    <section class="room-context" id="room-context" hidden aria-label="Información de la sala privada" data-i18n-aria-label="room.contextAria">
       <div class="room-context__main">
         <span class="room-context__icon" aria-hidden="true">
           <svg class="icon"><use href="#i-lock"></use></svg>
         </span>
         <div class="room-context__text">
-          <span class="room-context__eyebrow">Sala privada permanente</span>
+          <span class="room-context__eyebrow" data-i18n="private.roomContextEyebrow">Sala privada permanente</span>
           <strong id="room-context-name">—</strong>
         </div>
-        <span class="room-code" id="room-context-code" title="Código de la sala">······</span>
+        <span class="room-code" id="room-context-code" title="Código de la sala" data-i18n-title="room.codeTitle">······</span>
       </div>
       <div class="room-context__actions">
-        <button class="room-context__btn" id="copy-room-code" type="button" title="Copiar el código de la sala">
+        <button class="room-context__btn" id="copy-room-code" type="button" title="Copiar el código de la sala" data-i18n-title="room.copyCodeTitle">
           <svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg>
-          <span>Copiar código</span>
+          <span data-i18n="private.copyCode">Copiar código</span>
         </button>
         <a class="room-context__btn" href="/">
           <svg class="icon" aria-hidden="true"><use href="#i-door"></use></svg>
-          <span>Baño público</span>
+          <span data-i18n="private.publicLink">Baño público</span>
         </a>
       </div>
     </section>
@@ -209,24 +214,24 @@
         <div class="hero-top">
           <span class="status-chip" id="status-chip">
             <span class="status-chip__dot" aria-hidden="true"></span>
-            <span id="status-chip-text">Conectando</span>
+            <span id="status-chip-text" data-i18n="conn.connecting">Conectando</span>
           </span>
           <span class="occupant-chip" id="occupant-chip" hidden>
             <span class="occupant-chip__avatar" id="occupant-avatar" aria-hidden="true">A</span>
             <span class="occupant-chip__text">
-              <span class="occupant-chip__label">Ocupado por</span>
+              <span class="occupant-chip__label" data-i18n="hero.occupantLabel">Ocupado por</span>
               <strong id="occupant-name">—</strong>
             </span>
           </span>
         </div>
 
-        <p class="hero-eyebrow" id="hero-eyebrow">Estado del baño</p>
-        <h1 class="hero-title" id="hero-title">Conectando…</h1>
-        <p class="hero-desc" id="hero-desc">Estamos consultando el estado del baño.</p>
+        <p class="hero-eyebrow" id="hero-eyebrow" data-i18n="state.roomEyebrow">Estado del baño</p>
+        <h1 class="hero-title" id="hero-title" data-i18n="conn.connecting">Conectando…</h1>
+        <p class="hero-desc" id="hero-desc" data-i18n="hero.connectingDesc">Estamos consultando el estado del baño.</p>
 
         <div class="hero-timer" id="hero-timer" hidden role="timer" aria-live="off">
           <div class="hero-timer__head">
-            <span class="hero-timer__label" id="timer-label">Tiempo en el baño</span>
+            <span class="hero-timer__label" id="timer-label" data-i18n="timer.other">Tiempo en el baño</span>
             <span class="timer-chip" id="timer-chip" hidden></span>
           </div>
           <div class="hero-timer__value" id="timer-value">00:00</div>
@@ -254,57 +259,57 @@
       </div>
     </section>
 
-    <section class="thresholds" aria-label="Avisos por tiempo de uso">
+    <section class="thresholds" aria-label="Avisos por tiempo de uso" data-i18n-aria-label="threshold.aria">
       <article class="threshold-card" data-level="10">
         <div class="threshold-card__top">
           <span class="threshold-time"><strong>10</strong><span>min</span></span>
-          <span class="threshold-state" data-state-label>En espera</span>
+          <span class="threshold-state" data-state-label data-i18n="threshold.idle">En espera</span>
         </div>
-        <h3 class="threshold-title">Primer aviso</h3>
-        <p class="threshold-desc">Un pitido de 5 segundos. Salir entre 1 y 10 min suma puntos.</p>
+        <h3 class="threshold-title" data-i18n="threshold.t10.title">Primer aviso</h3>
+        <p class="threshold-desc" data-i18n="threshold.t10.desc">Un pitido de 5 segundos. Salir entre 1 y 10 min suma puntos.</p>
       </article>
 
       <article class="threshold-card" data-level="20">
         <div class="threshold-card__top">
           <span class="threshold-time"><strong>20</strong><span>min</span></span>
-          <span class="threshold-state" data-state-label>En espera</span>
+          <span class="threshold-state" data-state-label data-i18n="threshold.idle">En espera</span>
         </div>
-        <h3 class="threshold-title">Segundo aviso</h3>
-        <p class="threshold-desc">Dos pitidos de 5 segundos.</p>
+        <h3 class="threshold-title" data-i18n="threshold.t20.title">Segundo aviso</h3>
+        <p class="threshold-desc" data-i18n="threshold.t20.desc">Dos pitidos de 5 segundos.</p>
       </article>
 
       <article class="threshold-card" data-level="21">
         <div class="threshold-card__top">
           <span class="threshold-time"><strong>21</strong><span>min+</span></span>
-          <span class="threshold-state" data-state-label>En espera</span>
+          <span class="threshold-state" data-state-label data-i18n="threshold.idle">En espera</span>
         </div>
-        <h3 class="threshold-title">Alarma continua</h3>
-        <p class="threshold-desc">Suena sin parar hasta que marques tu salida.</p>
+        <h3 class="threshold-title" data-i18n="threshold.t21.title">Alarma continua</h3>
+        <p class="threshold-desc" data-i18n="threshold.t21.desc">Suena sin parar hasta que marques tu salida.</p>
       </article>
     </section>
 
     <section class="card leaderboard-card" aria-labelledby="leaderboard-title">
       <div class="leaderboard-layout">
         <div class="leaderboard-intro">
-          <p class="eyebrow eyebrow--gold" id="leaderboard-eyebrow">Clasificación global</p>
-          <h2 id="leaderboard-title">Mejores puntuaciones <span class="count-badge count-badge--gold" id="leaderboard-count" title="Usuarios registrados">0</span></h2>
-          <p class="leaderboard-desc" id="leaderboard-desc">Cuanto antes salgas del baño, más puntos ganas. Cada salida voluntaria entre 1 y 10 minutos suma a tu marcador personal y sube tu puesto.</p>
+          <p class="eyebrow eyebrow--gold" id="leaderboard-eyebrow" data-i18n="leaderboard.eyebrowPublic">Clasificación global</p>
+          <h2 id="leaderboard-title"><span class="js-leaderboard-title" data-i18n="leaderboard.title">Mejores puntuaciones</span> <span class="count-badge count-badge--gold" id="leaderboard-count" title="Usuarios registrados" data-i18n-title="leaderboard.countTitle">0</span></h2>
+          <p class="leaderboard-desc" id="leaderboard-desc" data-i18n="leaderboard.descPublic">Cuanto antes salgas del baño, más puntos ganas. Cada salida voluntaria entre 1 y 10 minutos suma a tu marcador personal y sube tu puesto.</p>
 
           <div class="points-rule">
             <span class="points-rule__badge">
               <svg class="icon icon--star" aria-hidden="true"><use href="#i-star"></use></svg>
               +1 pt
             </span>
-            <p>Los puntos se activan tras 1 min de uso: ganas 10 pts menos 1 por cada minuto completo dentro. A los 7 min ganas 3 pts; a partir de los 10 min ya no puntúa.</p>
+            <p data-i18n="leaderboard.pointsRule">Los puntos se activan tras 1 min de uso: ganas 10 pts menos 1 por cada minuto completo dentro. A los 7 min ganas 3 pts; a partir de los 10 min ya no puntúa.</p>
           </div>
 
           <div class="my-points" id="my-points" hidden>
             <div class="my-points__item">
-              <span class="my-points__label">Tu puesto</span>
+              <span class="my-points__label" data-i18n="leaderboard.myRank">Tu puesto</span>
               <strong class="my-points__value" id="my-rank">—</strong>
             </div>
             <div class="my-points__item">
-              <span class="my-points__label">Tus puntos</span>
+              <span class="my-points__label" data-i18n="leaderboard.myPoints">Tus puntos</span>
               <strong class="my-points__value my-points__value--accent" id="my-points-total">0 pts</strong>
             </div>
             <p class="my-points__detail" id="my-points-detail"></p>
@@ -314,13 +319,13 @@
         <div class="leaderboard-panel">
           <div class="leaderboard-table-wrap" id="leaderboard-table-wrap" hidden>
             <table class="leaderboard-table">
-              <caption class="sr-only">Tabla global de usuarios mejor puntuados</caption>
+              <caption class="sr-only" data-i18n="leaderboard.caption">Tabla global de usuarios mejor puntuados</caption>
               <thead>
                 <tr>
                   <th scope="col" class="col-rank">#</th>
-                  <th scope="col">Usuario</th>
-                  <th scope="col" class="col-exits">Anticipadas</th>
-                  <th scope="col" class="col-points">Puntos</th>
+                  <th scope="col" data-i18n="leaderboard.colUser">Usuario</th>
+                  <th scope="col" class="col-exits" data-i18n="leaderboard.colExits">Anticipadas</th>
+                  <th scope="col" class="col-points" data-i18n="leaderboard.colPoints">Puntos</th>
                 </tr>
               </thead>
               <tbody id="leaderboard-body"></tbody>
@@ -332,8 +337,8 @@
               <svg class="icon"><use href="#i-trophy"></use></svg>
             </span>
             <div>
-              <p class="leaderboard-empty__title">Todavía no hay puntuaciones</p>
-              <p class="leaderboard-empty__desc">Sé la primera persona en salir antes de los 10 minutos y estrena la tabla.</p>
+              <p class="leaderboard-empty__title" data-i18n="leaderboard.emptyTitle">Todavía no hay puntuaciones</p>
+              <p class="leaderboard-empty__desc" data-i18n="leaderboard.emptyDesc">Sé la primera persona en salir antes de los 10 minutos y estrena la tabla.</p>
             </div>
           </div>
         </div>
@@ -344,8 +349,8 @@
       <section class="card queue-card" aria-labelledby="queue-title">
         <header class="card-head">
           <div>
-            <p class="eyebrow">En directo</p>
-            <h2 id="queue-title">Lista de espera <span class="count-badge" id="queue-count">0</span></h2>
+            <p class="eyebrow" data-i18n="queue.eyebrow">En directo</p>
+            <h2 id="queue-title"><span class="js-queue-title" data-i18n="queue.title">Lista de espera</span> <span class="count-badge" id="queue-count">0</span></h2>
           </div>
           <span class="card-icon" aria-hidden="true">
             <svg class="icon"><use href="#i-users"></use></svg>
@@ -359,8 +364,8 @@
             <svg class="icon"><use href="#i-users"></use></svg>
           </span>
           <div>
-            <p class="queue-empty__title">La lista está vacía</p>
-            <p class="queue-empty__desc">Si el baño está ocupado, puedes ser la primera persona en la fila.</p>
+            <p class="queue-empty__title" data-i18n="queue.emptyTitle">La lista está vacía</p>
+            <p class="queue-empty__desc" data-i18n="queue.emptyDesc">Si el baño está ocupado, puedes ser la primera persona en la fila.</p>
           </div>
         </div>
 
@@ -373,8 +378,8 @@
       <section class="card info-card" aria-labelledby="info-title">
         <header class="card-head">
           <div>
-            <p class="eyebrow eyebrow--warm">Cómo funciona</p>
-            <h2 id="info-title">Turnos claros, sin prisas</h2>
+            <p class="eyebrow eyebrow--warm" data-i18n="info.eyebrow">Cómo funciona</p>
+            <h2 id="info-title" data-i18n="info.title">Turnos claros, sin prisas</h2>
           </div>
         </header>
 
@@ -382,29 +387,29 @@
           <li class="step">
             <span class="step-num" aria-hidden="true">1</span>
             <div>
-              <h3>Ocupa el baño</h3>
-              <p>Cuando esté libre, pulsa «Ocupar el baño». El temporizador arranca al instante.</p>
+              <h3 data-i18n="info.step1.title">Ocupa el baño</h3>
+              <p data-i18n="info.step1.desc">Cuando esté libre, pulsa «Ocupar el baño». El temporizador arranca al instante.</p>
             </div>
           </li>
           <li class="step">
             <span class="step-num" aria-hidden="true">2</span>
             <div>
-              <h3>Haz fila</h3>
-              <p>Si está ocupado, únete a la lista. Te avisamos cuando seas la siguiente persona.</p>
+              <h3 data-i18n="info.step2.title">Haz fila</h3>
+              <p data-i18n="info.step2.desc">Si está ocupado, únete a la lista. Te avisamos cuando seas la siguiente persona.</p>
             </div>
           </li>
           <li class="step">
             <span class="step-num" aria-hidden="true">3</span>
             <div>
-              <h3>Sal y suma puntos</h3>
-              <p>Pulsa «Salir del baño» entre 1 y 10 minutos: ganas 10 pts menos 1 por cada minuto completo dentro. Se detienen las alarmas y pasa el turno.</p>
+              <h3 data-i18n="info.step3.title">Sal y suma puntos</h3>
+              <p data-i18n="info.step3.desc">Pulsa «Salir del baño» entre 1 y 10 minutos: ganas 10 pts menos 1 por cada minuto completo dentro. Se detienen las alarmas y pasa el turno.</p>
             </div>
           </li>
         </ol>
 
         <div class="info-tip">
           <svg class="icon" aria-hidden="true"><use href="#i-volume"></use></svg>
-          <p>Los avisos suenan en el dispositivo de quien está en el baño y cuando te toca el turno. Mantén la pestaña abierta.</p>
+          <p data-i18n="info.tip">Los avisos suenan en el dispositivo de quien está en el baño y cuando te toca el turno. Mantén la pestaña abierta.</p>
         </div>
       </section>
     </div>
@@ -412,21 +417,21 @@
     <section class="card share-card" id="compartir" aria-labelledby="share-title">
       <div class="share-layout">
         <div class="share-intro">
-          <p class="eyebrow"><svg class="icon" aria-hidden="true"><use href="#i-share"></use></svg> Compartir</p>
-          <h2 id="share-title">Comparte este baño</h2>
-          <p class="share-desc" id="share-desc">Envía el enlace del baño público por WhatsApp, redes sociales o email para que más personas se sumen a la lista.</p>
+          <p class="eyebrow"><svg class="icon" aria-hidden="true"><use href="#i-share"></use></svg> <span class="eyebrow-text" data-i18n="share.eyebrow">Compartir</span></p>
+          <h2 id="share-title" data-i18n="share.titlePublic">Comparte este baño</h2>
+          <p class="share-desc" id="share-desc" data-i18n="share.descPublic">Envía el enlace del baño público por WhatsApp, redes sociales o email para que más personas se sumen a la lista.</p>
           <div class="share-link-box">
             <svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg>
             <span class="share-link-box__url" id="share-url">—</span>
-            <button class="share-copy-inline" id="share-copy-inline" type="button" title="Copiar enlace">
+            <button class="share-copy-inline" id="share-copy-inline" type="button" title="Copiar enlace" data-i18n-title="share.copyLink">
               <svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg>
-              <span>Copiar</span>
+              <span data-i18n="share.copy">Copiar</span>
             </button>
           </div>
         </div>
 
         <div class="share-panel">
-          <div class="share-buttons" role="group" aria-label="Compartir este baño">
+          <div class="share-buttons" role="group" aria-label="Compartir este baño" data-i18n-aria-label="share.ariaGroup">
             <a class="share-btn share-btn--whatsapp" id="share-whatsapp" target="_blank" rel="noopener noreferrer">
               <svg class="icon icon--brand" aria-hidden="true"><use href="#i-brand-whatsapp"></use></svg>
               <span>WhatsApp</span>
@@ -453,16 +458,16 @@
             </a>
             <button class="share-btn share-btn--copy" id="share-copy" type="button">
               <svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg>
-              <span>Copiar enlace</span>
+              <span data-i18n="share.copyLink">Copiar enlace</span>
             </button>
             <button class="share-btn share-btn--native" id="share-native" type="button" hidden>
               <svg class="icon" aria-hidden="true"><use href="#i-share"></use></svg>
-              <span>Más opciones</span>
+              <span data-i18n="share.more">Más opciones</span>
             </button>
           </div>
           <p class="share-note">
             <svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg>
-            <span>Los botones abren la aplicación correspondiente con el enlace y el texto ya preparados. También puedes copiar el enlace y pegarlo donde quieras.</span>
+            <span data-i18n="share.note">Los botones abren la aplicación correspondiente con el enlace y el texto ya preparados. También puedes copiar el enlace y pegarlo donde quieras.</span>
           </p>
         </div>
       </div>
@@ -471,48 +476,48 @@
     <section class="card private-card" id="banos-privados" aria-labelledby="private-title">
       <div class="private-layout">
         <div class="private-intro">
-          <p class="eyebrow eyebrow--warm">Baños privados</p>
-          <h2 id="private-title">Tu sala personal y permanente</h2>
-          <p class="private-desc">Crea un baño privado solo para tu grupo, familia u oficina. Recibirá un <strong>código aleatorio de 6 caracteres alfanuméricos</strong> y un enlace propio que no cambia.</p>
+          <p class="eyebrow eyebrow--warm" data-i18n="private.eyebrow">Baños privados</p>
+          <h2 id="private-title" data-i18n="private.title">Tu sala personal y permanente</h2>
+          <p class="private-desc"><span class="js-private-desc1" data-i18n="private.desc1">Crea un baño privado solo para tu grupo, familia u oficina. Recibirá un</span> <strong data-i18n="private.descStrong">código aleatorio de 6 caracteres alfanuméricos</strong> <span class="js-private-desc2" data-i18n="private.desc2">y un enlace propio que no cambia.</span></p>
           <ul class="private-features">
             <li>
               <svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>
-              <span>Código aleatorio de 6 caracteres (sin 0/O ni 1/I para que no se confundan)</span>
+              <span data-i18n="private.f1">Código aleatorio de 6 caracteres (sin 0/O ni 1/I para que no se confundan)</span>
             </li>
             <li>
               <svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>
-              <span>Enlace permanente: <code>/sala/CODIGO</code></span>
+              <span><span class="js-private-f2prefix" data-i18n="private.f2prefix">Enlace permanente:</span> <code>/sala/CODIGO</code></span>
             </li>
             <li>
               <svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>
-              <span>Lista, temporizador, alarmas y clasificación independientes del baño público</span>
+              <span data-i18n="private.f3">Lista, temporizador, alarmas y clasificación independientes del baño público</span>
             </li>
             <li>
               <svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>
-              <span>Puedes crear hasta 10 salas privadas con tu mismo usuario</span>
+              <span data-i18n="private.f4">Puedes crear hasta 10 salas privadas con tu mismo usuario</span>
             </li>
           </ul>
           <button class="btn btn-primary private-create" id="create-room-btn" type="button">
             <svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg>
-            <span id="create-room-label">Crear baño privado</span>
+            <span id="create-room-label" data-i18n="private.create">Crear baño privado</span>
           </button>
         </div>
 
         <div class="private-panel">
           <form class="join-room" id="join-room-form" novalidate>
-            <label class="field-label" for="join-room-input">¿Te pasaron un código? Entra a tu sala</label>
+            <label class="field-label" for="join-room-input" data-i18n="private.joinLabel">¿Te pasaron un código? Entra a tu sala</label>
             <div class="join-room__row">
-              <input class="text-input join-room__input" id="join-room-input" type="text" maxlength="6" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Ej.: K7M2QX" aria-label="Código de sala de 6 caracteres">
-              <button class="btn btn-secondary" type="submit">Entrar</button>
+              <input class="text-input join-room__input" id="join-room-input" type="text" maxlength="6" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Ej.: K7M2QX" aria-label="Código de sala de 6 caracteres" data-i18n-placeholder="private.joinPlaceholder" data-i18n-aria-label="private.joinAria">
+              <button class="btn btn-secondary" type="submit"><span data-i18n="private.joinButton">Entrar</span></button>
             </div>
           </form>
 
           <div class="my-rooms">
             <div class="my-rooms__head">
-              <h3>Mis baños privados <span class="count-badge count-badge--gold" id="my-rooms-count">0</span></h3>
+              <h3><span class="js-my-rooms-title" data-i18n="private.myRooms">Mis baños privados</span> <span class="count-badge count-badge--gold" id="my-rooms-count">0</span></h3>
             </div>
             <ul class="rooms-list" id="my-rooms-list"></ul>
-            <p class="rooms-empty" id="my-rooms-empty">Aún no has creado ningún baño privado. Pulsa «Crear baño privado» para estrenar el tuyo.</p>
+            <p class="rooms-empty" id="my-rooms-empty" data-i18n="private.empty">Aún no has creado ningún baño privado. Pulsa «Crear baño privado» para estrenar el tuyo.</p>
           </div>
         </div>
       </div>
@@ -523,34 +528,34 @@
     <span class="room-error__icon" aria-hidden="true">
       <svg class="icon"><use href="#i-lock"></use></svg>
     </span>
-    <p class="eyebrow eyebrow--warm">Sala privada no encontrada</p>
-    <h1 id="room-error-title">Este baño privado no existe</h1>
-    <p class="room-error__desc" id="room-error-desc">El código no corresponde a ninguna sala. Revisa que tenga 6 letras o números o pide un enlace nuevo.</p>
-    <a class="btn btn-primary" href="/">Ir al baño público</a>
+    <p class="eyebrow eyebrow--warm" data-i18n="room.notFoundEyebrow">Sala privada no encontrada</p>
+    <h1 id="room-error-title" data-i18n="room.notFoundTitle">Este baño privado no existe</h1>
+    <p class="room-error__desc" id="room-error-desc" data-i18n="room.notFoundDescNoCode">El código no corresponde a ninguna sala. Revisa que tenga 6 letras o números o pide un enlace nuevo.</p>
+    <a class="btn btn-primary" href="/" data-i18n="room.errorLink">Ir al baño público</a>
   </section>
 
   <footer class="footer">
-    <a class="footer-github" href="https://github.com/MulticoreCL/bano-libre" target="_blank" rel="noopener noreferrer" aria-label="Repositorio de Baño Libre en GitHub (se abre en una pestaña nueva)">
+    <a class="footer-github" href="https://github.com/MulticoreCL/bano-libre" target="_blank" rel="noopener noreferrer" aria-label="Repositorio de Baño Libre en GitHub (se abre en una pestaña nueva)" data-i18n-aria-label="footer.githubAria">
       <svg class="icon icon--github" aria-hidden="true"><use href="#i-github"></use></svg>
       <span>github.com/MulticoreCL/bano-libre</span>
     </a>
-    <p class="footer-credit">Desarrollado por <a href="https://multicore.cl" target="_blank" rel="noopener noreferrer">Multicore.cl</a></p>
+    <p class="footer-credit"><span data-i18n="footer.developedBy">Desarrollado por</span> <a href="https://multicore.cl" target="_blank" rel="noopener noreferrer">Multicore.cl</a></p>
 
     <div class="footer-license">
-      <a class="footer-license__badge" href="https://creativecommons.org/licenses/by-nd/4.0/" target="_blank" rel="license noopener noreferrer" aria-label="Licencia Creative Commons Atribución-SinDerivadas 4.0 Internacional">
+      <a class="footer-license__badge" href="https://creativecommons.org/licenses/by-nd/4.0/" target="_blank" rel="license noopener noreferrer" aria-label="Licencia Creative Commons Atribución-SinDerivadas 4.0 Internacional" data-i18n-aria-label="footer.licenseAria">
         <img src="/license/cc.svg" alt="" width="28" height="28">
         <img src="/license/by.svg" alt="" width="28" height="28">
         <img src="/license/nd.svg" alt="" width="28" height="28">
         <span class="footer-license__label">CC BY-ND 4.0</span>
       </a>
-      <p class="footer-license__text">Proyecto protegido por <a href="https://creativecommons.org/licenses/by-nd/4.0/" target="_blank" rel="license noopener noreferrer">Creative Commons Atribución-SinDerivadas 4.0 Internacional</a>.</p>
+      <p class="footer-license__text"><span data-i18n="footer.licensePrefix">Proyecto protegido por</span> <a href="https://creativecommons.org/licenses/by-nd/4.0/" target="_blank" rel="license noopener noreferrer" data-i18n="footer.licenseLink">Creative Commons Atribución-SinDerivadas 4.0 Internacional</a>.</p>
     </div>
   </footer>
 
   <!-- Minijuego «Saltarín del Baño»: panel inferior cuadrado solo en móvil -->
-  <div class="game-sheet" id="game-sheet" role="region" aria-label="Minijuego Saltarín del Baño" hidden>
+  <div class="game-sheet" id="game-sheet" role="region" aria-label="Minijuego Saltarín del Baño" data-i18n-aria-label="game.aria" hidden>
     <div class="game-sheet__frame" id="game-frame-slot"></div>
-    <button class="game-sheet__close" id="game-close" type="button" aria-label="Cerrar el juego" title="Cerrar juego">
+    <button class="game-sheet__close" id="game-close" type="button" aria-label="Cerrar el juego" title="Cerrar juego" data-i18n-aria-label="game.closeAria" data-i18n-title="game.closeTitle">
       <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
     </button>
   </div>
@@ -561,6 +566,10 @@
 
   <dialog class="modal" id="name-dialog" aria-labelledby="name-dialog-title">
     <form class="modal-card" id="name-form" novalidate>
+      <div class="lang-switch lang-switch--modal" role="group" aria-label="Idioma" data-i18n-aria-label="lang.group">
+        <button class="lang-btn" type="button" data-lang="es" aria-pressed="true" title="Español">ES</button>
+        <button class="lang-btn" type="button" data-lang="en" aria-pressed="false" title="English">EN</button>
+      </div>
       <div class="modal-icon" aria-hidden="true">
         <svg class="icon"><use href="#i-toilet"></use></svg>
       </div>
@@ -593,8 +602,8 @@
       <h2 id="confirm-title">¿Seguro?</h2>
       <p class="modal-desc" id="confirm-desc"></p>
       <div class="modal-actions">
-        <button class="btn btn-secondary" id="confirm-cancel" type="button">Cancelar</button>
-        <button class="btn btn-primary" id="confirm-ok" type="submit">Confirmar</button>
+        <button class="btn btn-secondary" id="confirm-cancel" type="button" data-i18n="confirm.cancel">Cancelar</button>
+        <button class="btn btn-primary" id="confirm-ok" type="submit" data-i18n="confirm.ok">Confirmar</button>
       </div>
     </form>
   </dialog>

@@ -1377,7 +1377,10 @@ test('archivos estáticos, cabeceras y protección de rutas', async (t) => {
     html,
     /<a class="footer-github" href="https:\/\/github\.com\/MulticoreCL\/bano-libre" target="_blank" rel="noopener noreferrer"/
   );
-  assert.match(html, /Desarrollado por\s*<a href="https:\/\/multicore\.cl" target="_blank" rel="noopener noreferrer">Multicore\.cl<\/a>/);
+  assert.match(
+    html,
+    /<span data-i18n="footer\.developedBy">Desarrollado por<\/span>\s*<a href="https:\/\/multicore\.cl" target="_blank" rel="noopener noreferrer">Multicore\.cl<\/a>/
+  );
 
   // Licencia CC BY-ND 4.0 con iconos oficiales y enlace a Creative Commons
   assert.match(
@@ -1388,7 +1391,27 @@ test('archivos estáticos, cabeceras y protección de rutas', async (t) => {
   assert.match(html, /<img src="\/license\/by\.svg" alt="" width="28" height="28">/);
   assert.match(html, /<img src="\/license\/nd\.svg" alt="" width="28" height="28">/);
   assert.match(html, /CC BY-ND 4\.0/);
-  assert.match(html, /Proyecto protegido por\s*<a href="https:\/\/creativecommons\.org\/licenses\/by-nd\/4\.0\/"[^>]*>Creative Commons/);
+  assert.match(
+    html,
+    /<span data-i18n="footer\.licensePrefix">Proyecto protegido por<\/span>\s*<a href="https:\/\/creativecommons\.org\/licenses\/by-nd\/4\.0\/"[^>]*>Creative Commons/
+  );
+
+  // Selector de idioma español (por defecto) e inglés, con traducciones y juego
+  assert.match(html, /<html lang="es">/);
+  assert.match(html, /id="lang-switch"[^>]*role="group"[^>]*aria-label="Idioma"/);
+  assert.match(html, /data-lang="es"[^>]*aria-pressed="true"[^>]*>ES<\/button>/);
+  assert.match(html, /data-lang="en"[^>]*aria-pressed="false"[^>]*>EN<\/button>/);
+  assert.match(html, /<script src="\/i18n\.js" defer><\/script>/);
+  assert.match(html, /lang-switch--modal/);
+  const i18n = await fetch(`${base}/i18n.js`);
+  assert.equal(i18n.status, 200);
+  assert.match(i18n.headers.get('content-type'), /^text\/javascript/);
+  const i18nSource = await i18n.text();
+  assert.match(i18nSource, /window\.BANO_I18N = \{/);
+  assert.match(i18nSource, /'meta\.title': 'Baño Libre · Lista de espera'/);
+  assert.match(i18nSource, /'meta\.title': 'Baño Libre · Waiting list'/);
+  assert.match(i18nSource, /'leaderboard\.title': 'Mejores puntuaciones'/);
+  assert.match(i18nSource, /'leaderboard\.title': 'Top scores'/);
 
   for (const iconPath of ['/license/cc.svg', '/license/by.svg', '/license/nd.svg', '/license/by-nd.svg']) {
     const iconResponse = await fetch(`${base}${iconPath}`);
@@ -1413,6 +1436,11 @@ test('archivos estáticos, cabeceras y protección de rutas', async (t) => {
   assert.match(gameHtml, /id="lienzo"/);
   assert.match(gameHtml, /id="btn-jugar"/);
   assert.match(gameHtml, /Integración en Baño Libre/);
+  assert.match(gameHtml, /const TEXTOS = \{/);
+  assert.match(gameHtml, /'start\.play': 'Jugar'/);
+  assert.match(gameHtml, /'start\.play': 'Play'/);
+  assert.match(gameHtml, /'hud\.points': 'POINTS'/);
+  assert.match(gameHtml, /bano-libre-lang/);
 
   const css = await fetch(`${base}/styles.css`);
   assert.equal(css.status, 200);

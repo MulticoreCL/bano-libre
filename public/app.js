@@ -27,6 +27,7 @@
   const ROOM_CODE_PATTERN = /^[A-Z0-9]{6}$/;
   const REFRESH_META_MS = 30_000;
   const GAME_HIDDEN_KEY = 'banoLibre.gameHidden';
+  const LANG_STORAGE_KEY = 'banoLibre.lang';
   const mobileGameQuery = window.matchMedia('(max-width: 700px)');
 
   function readGameHidden() {
@@ -63,6 +64,95 @@
       }
     },
   };
+
+  // ------------------------------------------------------------- idioma
+
+  const I18N = (typeof window !== 'undefined' && window.BANO_I18N) || { es: {}, en: {} };
+  const SUPPORTED_LANGS = ['es', 'en'];
+  let currentLang = 'es';
+  try {
+    const savedLang = storage.get(LANG_STORAGE_KEY);
+    if (SUPPORTED_LANGS.includes(savedLang)) currentLang = savedLang;
+  } catch {
+    currentLang = 'es';
+  }
+
+  /** Traduce una clave y sustituye marcadores {nombre}. Si falta en inglés, usa español. */
+  function t(key, vars) {
+    const dict = I18N[currentLang] || I18N.es || {};
+    let value = dict[key];
+    if (value === undefined) {
+      const fallback = I18N.es || {};
+      value = fallback[key] !== undefined ? fallback[key] : key;
+    }
+    if (vars) {
+      value = value.replace(/\{(\w+)\}/g, (match, name) =>
+        vars[name] !== undefined && vars[name] !== null ? String(vars[name]) : match
+      );
+    }
+    return value;
+  }
+
+  /**
+   * Mensaje de error localizado a partir del código de la API.
+   * En español se conserva el mensaje del servidor (incluye detalles como el
+   * nombre en conflicto); en inglés se traduce según el código.
+   */
+  function errorMessage(error, fallbackKey = 'error.generic') {
+    const code = error && error.code;
+    if (currentLang === 'es' && error && error.message) return error.message;
+    if (code && I18N[currentLang] && I18N[currentLang][`error.${code}`] !== undefined) {
+      return t(`error.${code}`);
+    }
+    if (code && I18N.es && I18N.es[`error.${code}`] !== undefined) {
+      return t(`error.${code}`);
+    }
+    return error && error.message ? error.message : t(fallbackKey);
+  }
+
+  function localPrivateRoomName(ownerName) {
+    if (!ownerName) return t('private.privateGeneric');
+    return t('private.privateOf', { name: ownerName });
+  }
+
+  function localRoomName(meta) {
+    if (!meta || meta.scope !== 'private') return t('private.publicName');
+    return localPrivateRoomName(meta.ownerName);
+  }
+
+  /** Traduce los textos estáticos de index.html y sincroniza el selector ES/EN. */
+  function applyStaticTranslations() {
+    document.documentElement.lang = currentLang;
+
+    const metaDescription = document.querySelector('meta[name="description"]');
+    if (metaDescription) metaDescription.setAttribute('content', t('meta.description'));
+
+    document.querySelectorAll('[data-i18n]').forEach((node) => {
+      node.textContent = t(node.dataset.i18n);
+    });
+    document.querySelectorAll('[data-i18n-title]').forEach((node) => {
+      node.setAttribute('title', t(node.dataset.i18nTitle));
+    });
+    document.querySelectorAll('[data-i18n-aria-label]').forEach((node) => {
+      node.setAttribute('aria-label', t(node.dataset.i18nAriaLabel));
+    });
+    document.querySelectorAll('[data-i18n-placeholder]').forEach((node) => {
+      node.setAttribute('placeholder', t(node.dataset.i18nPlaceholder));
+    });
+    document.querySelectorAll('.lang-btn').forEach((button) => {
+      button.setAttribute('aria-pressed', button.dataset.lang === currentLang ? 'true' : 'false');
+    });
+  }
+
+  /** Avisa al minijuego incrustado para que también cambie de idioma sin recargarse. */
+  function postGameLanguage() {
+    if (!gameIframe || !gameIframe.contentWindow) return;
+    try {
+      gameIframe.contentWindow.postMessage({ type: 'bano-libre-lang', lang: currentLang }, window.location.origin);
+    } catch {
+      /* el iframe aún no está listo o se está cerrando */
+    }
+  }
 
   // ------------------------------------------------------------- utilidades
 
@@ -116,16 +206,16 @@
     const totalSeconds = Math.max(0, Math.floor(ms / 1000));
     const minutes = Math.floor(totalSeconds / 60);
     const seconds = totalSeconds % 60;
-    return `${minutes} minutos y ${seconds} segundos`;
+    return t('timer.spoken', { minutes, seconds });
   }
 
   function formatWait(ms) {
     const totalMinutes = Math.max(0, Math.floor(ms / 60_000));
-    if (totalMinutes < 1) return 'hace un momento';
-    if (totalMinutes < 60) return `hace ${totalMinutes} min`;
+    if (totalMinutes < 1) return t('wait.now');
+    if (totalMinutes < 60) return t('wait.min', { n: totalMinutes });
     const hours = Math.floor(totalMinutes / 60);
     const minutes = totalMinutes % 60;
-    return minutes > 0 ? `hace ${hours} h ${minutes} min` : `hace ${hours} h`;
+    return minutes > 0 ? t('wait.hourMin', { h: hours, m: minutes }) : t('wait.hour', { h: hours });
   }
 
   function thresholdLevel(elapsedMs) {
@@ -163,11 +253,11 @@
   }
 
   function pointsLabel(points) {
-    return `${points} ${points === 1 ? 'pt' : 'pts'}`;
+    return t(points === 1 ? 'points.labelOne' : 'points.labelMany', { n: points });
   }
 
   function pointsWord(points) {
-    return `${points} ${points === 1 ? 'punto' : 'puntos'}`;
+    return t(points === 1 ? 'points.wordOne' : 'points.wordMany', { n: points });
   }
 
   function svgIcon(name, className = 'icon') {
@@ -179,10 +269,6 @@
     use.setAttribute('href', `#${name}`);
     svg.append(use);
     return svg;
-  }
-
-  function plural(count, singular, pluralForm) {
-    return `${count} ${count === 1 ? singular : pluralForm}`;
   }
 
   // ------------------------------------------------------------- identidad
@@ -248,7 +334,9 @@
   let els = null;
   let thresholdCards = [];
   let nameDialogRequired = true;
+  let nameDialogMeta = { required: true, conflict: false };
   let confirmResolver = null;
+  let currentConnectionStatus = 'connecting';
 
   const toastTimers = new WeakMap();
 
@@ -568,29 +656,26 @@
     if (!els) return;
     const perm = currentNotificationPermission();
     let mode = 'idle';
-    let label = 'Activar avisos';
-    let title = 'Activar sonido y notificaciones';
+    let label = t('alerts.enable');
+    let title = t('alerts.titleIdle');
     let icon = 'i-bell';
 
     if (audioUnlocked && perm === 'granted') {
       mode = 'on';
-      label = 'Avisos activados';
-      title = 'Sonido y notificaciones del navegador activados';
+      label = t('alerts.enabled');
+      title = t('alerts.titleOn');
       icon = 'i-bell-ring';
     } else if (audioUnlocked && perm === 'default') {
-      label = 'Activar avisos';
-      title = 'El sonido ya está listo. Toca para permitir notificaciones del navegador.';
+      label = t('alerts.enable');
+      title = t('alerts.titleAudioReady');
     } else if (audioUnlocked) {
       mode = 'sound';
-      label = 'Sonido activado';
+      label = t('alerts.soundOn');
       icon = 'i-volume';
-      title =
-        perm === 'denied'
-          ? 'Las notificaciones están bloqueadas en este navegador; el sonido sí funciona.'
-          : 'Las notificaciones del navegador necesitan HTTPS o localhost; el sonido sí funciona.';
+      title = perm === 'denied' ? t('alerts.titleDenied') : t('alerts.titleUnsupported');
     } else if (perm === 'granted') {
-      label = 'Activar sonido';
-      title = 'Toca para habilitar el sonido de los avisos';
+      label = t('alerts.enableSound');
+      title = t('alerts.titleNeedSound');
       icon = 'i-volume';
     }
 
@@ -619,7 +704,7 @@
     refreshHintOnly();
 
     if (!ok) {
-      showToast('error', 'No se pudo activar el sonido', 'Este navegador no permite reproducir audio.');
+      showToast('error', t('toast.soundErrorTitle'), t('toast.soundErrorText'));
       return;
     }
 
@@ -634,11 +719,11 @@
 
     const perm = currentNotificationPermission();
     if (perm === 'granted') {
-      showToast('success', 'Avisos activados', 'El sonido está listo y las notificaciones del navegador están permitidas.');
+      showToast('success', t('toast.alertsOnTitle'), t('toast.alertsOnText'));
     } else if (perm === 'denied') {
-      showToast('success', 'Sonido activado', 'Las notificaciones están bloqueadas en este navegador; los avisos sonarán mientras la pestaña esté abierta.');
+      showToast('success', t('toast.soundOnTitle'), t('toast.soundOnDenied'));
     } else {
-      showToast('success', 'Sonido activado', 'Las notificaciones del navegador necesitan HTTPS o localhost; el sonido ya está listo.');
+      showToast('success', t('toast.soundOnTitle'), t('toast.soundOnUnsupported'));
     }
   }
 
@@ -736,7 +821,7 @@
     const close = document.createElement('button');
     close.type = 'button';
     close.className = 'toast__close';
-    close.setAttribute('aria-label', 'Cerrar aviso');
+    close.setAttribute('aria-label', t('toast.closeAria'));
     close.append(svgIcon('i-x'));
     close.addEventListener('click', () => {
       removeToast(el);
@@ -777,13 +862,13 @@
     };
     el = addToast({
       type: 'turn',
-      title: '¡Es tu turno!',
-      text: `${myName ? `${myName}, el` : 'El'} baño está libre. Entra ahora para no hacer esperar a los demás.`,
+      title: t('turn.toastTitle'),
+      text: myName ? t('turn.toastNamed', { name: myName }) : t('turn.toastUnnamed'),
       icon: 'i-bell-ring',
       sticky: true,
       role: 'alert',
       action: {
-        label: 'Entrar ahora',
+        label: t('turn.cta'),
         icon: 'i-login',
         onClick: () => {
           void runAction('occupy');
@@ -835,42 +920,38 @@
   }
 
   function computeHint(v) {
-    if (!myName) return 'Escribe tu nombre para participar.';
+    if (!myName) return t('hint.needName');
 
     if (v.occupant) {
       if (v.iAmOccupant) {
-        if (v.level >= 21) return 'Marca «Salir del baño» para detener la alarma y avisar a la siguiente persona.';
-        return 'Al terminar, pulsa «Salir del baño». Si llevas más de 1 min y sales antes de los 10, sumas puntos y pasas el turno.';
+        if (v.level >= 21) return t('hint.self.overdue');
+        return t('hint.self.normal');
       }
 
       if (v.level >= 21) {
-        return 'El baño lleva más de 21 minutos ocupado. Si la persona ya salió, pulsa «El baño ya está libre» para pasar al siguiente turno.';
+        return t('hint.other.overdue');
       }
 
       if (v.iAmQueued) {
         const base =
-          v.myIndex === 0
-            ? 'Eres la siguiente persona de la lista. Te avisaremos en cuanto el baño quede libre.'
-            : `Estás en la posición ${v.myIndex + 1} de la lista. Te avisamos cuando seas la siguiente persona.`;
-        return audioUnlocked
-          ? `${base} Mantén esta pestaña abierta.`
-          : `${base} Toca «Activar avisos» arriba para que suene el aviso.`;
+          v.myIndex === 0 ? t('hint.queued.first') : t('hint.queued.pos', { pos: v.myIndex + 1 });
+        return audioUnlocked ? t('hint.keepTab', { base }) : t('hint.enableAlerts', { base });
       }
 
-      return 'Únete a la lista y te avisamos en cuanto el baño quede libre y seas el siguiente turno.';
+      return t('hint.other.normal');
     }
 
     // El baño está libre.
     if (v.queue.length === 0) {
-      return 'Márcalo antes de entrar para que nadie más lo ocupe. Al salir, avisamos a la siguiente persona.';
+      return t('hint.free.empty');
     }
     if (v.iAmHead) {
-      return 'El baño está libre y es tu turno. Entra y pulsa «Salir del baño» al terminar.';
+      return t('hint.free.head');
     }
     if (v.iAmQueued) {
-      return `El baño está libre. ${v.head.name} tiene el siguiente turno y tú estás en la posición ${v.myIndex + 1} de la lista.`;
+      return t('hint.free.queued', { name: v.head.name, pos: v.myIndex + 1 });
     }
-    return `El baño está libre, pero ${v.head.name} tiene el siguiente turno. Puedes apartar tu lugar detrás.`;
+    return t('hint.free.other', { name: v.head.name });
   }
 
   function computeActions(v) {
@@ -879,38 +960,38 @@
 
     if (v.occupant) {
       if (v.iAmOccupant) {
-        actions.push({ action: 'exit', label: 'Salir del baño', variant: 'primary', icon: 'i-logout' });
+        actions.push({ action: 'exit', label: t('action.exit'), variant: 'primary', icon: 'i-logout' });
       } else if (v.iAmQueued) {
-        actions.push({ action: 'leave', label: 'Salir de la lista', variant: 'secondary', icon: 'i-x' });
+        actions.push({ action: 'leave', label: t('action.leave'), variant: 'secondary', icon: 'i-x' });
       } else {
-        actions.push({ action: 'join', label: 'Unirme a la lista', variant: 'primary', icon: 'i-users' });
+        actions.push({ action: 'join', label: t('action.join'), variant: 'primary', icon: 'i-users' });
       }
 
       if (!v.iAmOccupant) {
-        actions.push({ action: 'force-exit', label: 'El baño ya está libre', variant: 'ghost', icon: null });
+        actions.push({ action: 'force-exit', label: t('action.forceExit'), variant: 'ghost', icon: null });
       }
       return actions;
     }
 
     if (v.queue.length === 0) {
-      actions.push({ action: 'occupy', label: 'Ocupar el baño', variant: 'primary', icon: 'i-login' });
+      actions.push({ action: 'occupy', label: t('action.occupy'), variant: 'primary', icon: 'i-login' });
       return actions;
     }
 
     if (v.iAmHead) {
-      actions.push({ action: 'occupy', label: 'Entrar al baño', variant: 'primary', icon: 'i-login' });
-      actions.push({ action: 'leave', label: 'Dejar mi turno', variant: 'secondary', icon: 'i-x' });
+      actions.push({ action: 'occupy', label: t('action.enter'), variant: 'primary', icon: 'i-login' });
+      actions.push({ action: 'leave', label: t('action.leaveTurn'), variant: 'secondary', icon: 'i-x' });
       return actions;
     }
 
     if (v.iAmQueued) {
-      actions.push({ action: 'leave', label: 'Salir de la lista', variant: 'secondary', icon: 'i-x' });
+      actions.push({ action: 'leave', label: t('action.leave'), variant: 'secondary', icon: 'i-x' });
     } else {
-      actions.push({ action: 'join', label: 'Unirme a la lista', variant: 'primary', icon: 'i-users' });
+      actions.push({ action: 'join', label: t('action.join'), variant: 'primary', icon: 'i-users' });
     }
     actions.push({
       action: 'skip-head',
-      label: `Saltar el turno de ${v.head.name}`,
+      label: t('action.skipHead', { name: v.head.name }),
       variant: 'ghost',
       icon: null,
     });
@@ -921,13 +1002,14 @@
 
   function updateProfileUI() {
     if (!els) return;
-    els.profileName.textContent = myName || 'Tú';
+    els.profileName.textContent = myName || t('profile.defaultName');
     els.profileAvatar.textContent = initialsOf(myName);
     const hue = hashHue(myName || 'bano-libre');
     els.profileAvatar.style.background = `hsl(${hue} 72% 90%)`;
     els.profileAvatar.style.color = `hsl(${hue} 62% 28%)`;
-    els.profileBtn.title = myName ? `Cambiar mi nombre (${myName})` : 'Escribir mi nombre';
-    els.profileBtn.setAttribute('aria-label', myName ? `Cambiar mi nombre: ${myName}` : 'Escribir mi nombre');
+    els.profileBtn.title = myName ? t('profile.changeTitle', { name: myName }) : t('profile.setTitle');
+    els.profileBtn.setAttribute('aria-label', myName ? t('profile.changeAria', { name: myName }) : t('profile.setTitle'));
+    if (els.profileSr) els.profileSr.textContent = myName ? t('profile.changeAria', { name: myName }) : t('profile.setTitle');
   }
 
   function renderActions(actions) {
@@ -961,9 +1043,9 @@
 
       const stateLabel = card.querySelector('[data-state-label]');
       if (!stateLabel) continue;
-      if (active) stateLabel.textContent = cardLevel === 21 ? 'Alarma activa' : 'Activado';
-      else if (passed) stateLabel.textContent = 'Superado';
-      else stateLabel.textContent = 'En espera';
+      if (active) stateLabel.textContent = cardLevel === 21 ? t('threshold.active21') : t('threshold.active');
+      else if (passed) stateLabel.textContent = t('threshold.passed');
+      else stateLabel.textContent = t('threshold.idle');
     }
   }
 
@@ -980,7 +1062,7 @@
       const pos = document.createElement('span');
       pos.className = 'queue-item__pos';
       pos.textContent = String(index + 1);
-      pos.setAttribute('aria-label', `Posición ${index + 1}`);
+      pos.setAttribute('aria-label', t('queue.posAria', { n: index + 1 }));
 
       const info = document.createElement('div');
       info.className = 'queue-item__info';
@@ -993,13 +1075,13 @@
       if (person.id === clientId) {
         const you = document.createElement('span');
         you.className = 'you-pill';
-        you.textContent = 'Tú';
+        you.textContent = t('profile.youPill');
         nameRow.append(you);
       }
 
       const meta = document.createElement('div');
       meta.className = 'queue-item__meta';
-      meta.textContent = `En lista ${formatWait(now - person.joinedAt)}`;
+      meta.textContent = t('queue.inQueue', { wait: formatWait(now - person.joinedAt) });
 
       info.append(nameRow, meta);
       li.append(pos, info);
@@ -1008,10 +1090,10 @@
         const tag = document.createElement('span');
         if (v.occupant) {
           tag.className = 'queue-item__tag queue-item__tag--next';
-          tag.textContent = 'Siguiente';
+          tag.textContent = t('queue.next');
         } else {
           tag.className = 'queue-item__tag queue-item__tag--turn';
-          tag.textContent = 'Su turno';
+          tag.textContent = t('queue.turn');
         }
         li.append(tag);
       }
@@ -1021,15 +1103,13 @@
 
     let note = '';
     if (!myName) {
-      note = 'Escribe tu nombre para unirte a la lista.';
+      note = t('queue.noteNeedName');
     } else if (v.queue.length === 0) {
-      note = v.occupant
-        ? 'La lista está vacía. Si quieres esperar, pulsa «Unirme a la lista».'
-        : 'El baño está libre y no hay nadie esperando.';
+      note = v.occupant ? t('queue.noteEmptyOccupied') : t('queue.noteEmptyFree');
     } else if (v.occupant) {
-      note = `Avisaremos a ${v.head.name} en cuanto el baño quede libre. Si estás en la lista, mantén tu pestaña abierta.`;
+      note = t('queue.noteWaiting', { name: v.head.name });
     } else {
-      note = `${v.head.name} tiene el siguiente turno. El baño ya está libre.`;
+      note = t('queue.noteHead', { name: v.head.name });
     }
 
     els.queueNote.hidden = !note;
@@ -1050,23 +1130,23 @@
 
     if (v.level >= 10) {
       els.heroPoints.dataset.state = 'none';
-      els.heroPointsText.textContent = `Ya no sumas puntos por este uso (límite: ${target} min)`;
+      els.heroPointsText.textContent = t('points.off', { target });
       return;
     }
 
     if (v.elapsed < minUseMs) {
       els.heroPoints.dataset.state = 'waiting';
-      els.heroPointsText.textContent = `Los puntos se activan en ${formatClock(minUseMs - v.elapsed)}`;
+      els.heroPointsText.textContent = t('points.countdown', { time: formatClock(minUseMs - v.elapsed) });
       return;
     }
 
     const points = pointsIfExitNow(v.elapsed);
     if (points <= 0) {
       els.heroPoints.dataset.state = 'none';
-      els.heroPointsText.textContent = `Ya no sumas puntos por este uso (límite: ${target} min)`;
+      els.heroPointsText.textContent = t('points.off', { target });
     } else {
       els.heroPoints.dataset.state = 'earning';
-      els.heroPointsText.textContent = `Si sales ahora ganas +${pointsWord(points)}`;
+      els.heroPointsText.textContent = t('points.preview', { points: pointsWord(points) });
     }
   }
 
@@ -1081,12 +1161,17 @@
     const mine = board.find((entry) => entry.id === clientId) || null;
     if (mine) {
       els.myPoints.hidden = false;
-      els.myRank.textContent = `${mine.rank}.º de ${board.length}`;
+      els.myRank.textContent = t('points.rank', { rank: mine.rank, total: board.length });
       els.myPointsTotal.textContent = pointsLabel(mine.points);
-      els.myPointsDetail.textContent =
-        mine.earlyExits > 0
-          ? `${plural(mine.earlyExits, 'salida anticipada', 'salidas anticipadas')} · Los puntos se acumulan en tu perfil.`
-          : 'Aún no has sumado puntos. Sal entre 1 y 10 min para estrenarte.';
+      if (mine.earlyExits > 0) {
+        const exitsText =
+          mine.earlyExits === 1
+            ? t('leaderboard.exitsOne', { n: mine.earlyExits })
+            : t('leaderboard.exitsMany', { n: mine.earlyExits });
+        els.myPointsDetail.textContent = t('leaderboard.detailWith', { exits: exitsText });
+      } else {
+        els.myPointsDetail.textContent = t('leaderboard.detailNone');
+      }
     } else {
       els.myPoints.hidden = true;
     }
@@ -1122,7 +1207,7 @@
       if (entry.id === clientId) {
         const you = document.createElement('span');
         you.className = 'you-pill';
-        you.textContent = 'Tú';
+        you.textContent = t('profile.youPill');
         nameWrap.append(you);
       }
 
@@ -1150,7 +1235,7 @@
       return {
         code: currentRoomCode,
         scope: 'private',
-        name: `Sala privada ${currentRoomCode}`,
+        name: t('private.salaFallback', { code: currentRoomCode }),
         ownerName: null,
         createdAt: null,
         urlPath: `/sala/${currentRoomCode}`,
@@ -1159,7 +1244,7 @@
     return {
       code: null,
       scope: 'public',
-      name: 'Baño público',
+      name: t('private.publicName'),
       ownerName: null,
       createdAt: null,
       urlPath: '/',
@@ -1175,24 +1260,27 @@
     const meta = currentRoomMeta();
     const url = currentShareUrl();
     if (meta.scope === 'private') {
-      const text = `${meta.name} (código ${meta.code}) · Lista de espera en tiempo real en Baño Libre.`;
+      const roomName = localRoomName(meta);
+      const text = t('share.textPrivate', { name: roomName, code: meta.code });
+      const subject = `${roomName} · Baño Libre`;
       return {
         meta,
         url,
-        title: `${meta.name} · Baño Libre`,
-        subject: `${meta.name} · Baño Libre`,
+        title: subject,
+        subject,
         text,
-        emailBody: `${text}\n\nEntra aquí: ${url}`,
+        emailBody: t('share.emailBody', { text, url }),
       };
     }
-    const text = 'Baño Libre · Lista de espera para el baño en tiempo real.';
+    const text = t('share.textPublic');
+    const subject = t('share.subjectPublic');
     return {
       meta,
       url,
-      title: 'Baño Libre · Lista de espera',
-      subject: 'Baño Libre · Lista de espera',
+      title: subject,
+      subject,
       text,
-      emailBody: `${text}\n\nEntra aquí: ${url}`,
+      emailBody: t('share.emailBody', { text, url }),
     };
   }
 
@@ -1202,10 +1290,10 @@
     const { meta, url, text, subject, emailBody } = buildSharePayload();
     const isPrivate = meta.scope === 'private';
 
-    els.shareTitle.textContent = isPrivate ? 'Comparte este baño privado' : 'Comparte este baño';
+    els.shareTitle.textContent = isPrivate ? t('share.titlePrivate') : t('share.titlePublic');
     els.shareDesc.textContent = isPrivate
-      ? `Envía el enlace o el código ${meta.code} de esta sala privada por WhatsApp, redes sociales o email. Solo entra quien tenga el enlace o el código.`
-      : 'Envía el enlace del baño público por WhatsApp, redes sociales o email para que más personas se sumen a la lista.';
+      ? t('share.descPrivate', { code: meta.code })
+      : t('share.descPublic');
     els.shareUrl.textContent = url.replace(/^https?:\/\//, '');
     els.shareUrl.title = url;
 
@@ -1225,14 +1313,12 @@
 
     els.roomContext.hidden = !isPrivate;
     if (isPrivate) {
-      els.roomContextName.textContent = meta.name || `Baño privado ${meta.code}`;
+      els.roomContextName.textContent = localRoomName(meta);
       els.roomContextCode.textContent = meta.code || '';
     }
 
-    els.leaderboardEyebrow.textContent = isPrivate ? 'Clasificación de la sala' : 'Clasificación global';
-    els.leaderboardDesc.textContent = isPrivate
-      ? 'Cuanto antes salgas del baño, más puntos ganas. Esta clasificación es solo de esta sala privada: cada salida voluntaria entre 1 y 10 minutos suma a tu marcador.'
-      : 'Cuanto antes salgas del baño, más puntos ganas. Cada salida voluntaria entre 1 y 10 minutos suma a tu marcador personal y sube tu puesto.';
+    els.leaderboardEyebrow.textContent = isPrivate ? t('leaderboard.eyebrowPrivate') : t('leaderboard.eyebrowPublic');
+    els.leaderboardDesc.textContent = isPrivate ? t('leaderboard.descPrivate') : t('leaderboard.descPublic');
 
     updateShareLinks();
   }
@@ -1240,7 +1326,11 @@
   function formatRoomDate(timestamp) {
     if (!Number.isFinite(timestamp)) return '';
     try {
-      return new Date(timestamp).toLocaleDateString('es', { day: '2-digit', month: 'short', year: 'numeric' });
+      return new Date(timestamp).toLocaleDateString(currentLang === 'en' ? 'en' : 'es', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+      });
     } catch {
       return '';
     }
@@ -1265,7 +1355,7 @@
       const nameRow = document.createElement('div');
       nameRow.className = 'room-item__name';
       const name = document.createElement('span');
-      name.textContent = room.name || 'Baño privado';
+      name.textContent = localPrivateRoomName(room.ownerName);
       const code = document.createElement('span');
       code.className = 'room-item__code';
       code.textContent = room.code;
@@ -1273,14 +1363,14 @@
       if (isCurrent) {
         const here = document.createElement('span');
         here.className = 'you-pill';
-        here.textContent = 'Estás aquí';
+        here.textContent = t('private.current');
         nameRow.append(here);
       }
 
       const meta = document.createElement('div');
       meta.className = 'room-item__meta';
       const created = formatRoomDate(room.createdAt);
-      meta.textContent = created ? `Creado el ${created} · Enlace permanente` : 'Enlace permanente';
+      meta.textContent = created ? t('private.createdOn', { date: created }) : t('private.permanentLink');
 
       info.append(nameRow, meta);
 
@@ -1291,16 +1381,16 @@
       copy.type = 'button';
       copy.className = 'room-item__btn';
       copy.dataset.copyRoom = room.code;
-      copy.title = 'Copiar el enlace de esta sala';
+      copy.title = t('private.copyTitle');
       copy.append(svgIcon('i-link'));
       const copyTextLabel = document.createElement('span');
-      copyTextLabel.textContent = 'Copiar enlace';
+      copyTextLabel.textContent = t('private.copyLink');
       copy.append(copyTextLabel);
 
       const open = document.createElement('a');
       open.className = 'room-item__btn room-item__btn--open';
       open.href = room.urlPath || `/sala/${room.code}`;
-      open.textContent = isCurrent ? 'Ver sala' : 'Abrir';
+      open.textContent = isCurrent ? t('private.view') : t('private.open');
 
       actions.append(copy, open);
       item.append(info, actions);
@@ -1321,7 +1411,7 @@
   function updateCreateRoomUI() {
     if (!els || !els.createRoomBtn) return;
     els.createRoomBtn.disabled = creatingRoom;
-    els.createRoomLabel.textContent = creatingRoom ? 'Creando baño privado…' : 'Crear baño privado';
+    els.createRoomLabel.textContent = creatingRoom ? t('private.creating') : t('private.create');
     els.createRoomBtn.classList.toggle('is-loading', creatingRoom);
   }
 
@@ -1340,13 +1430,9 @@
         window.location.assign(result.urlPath);
         return;
       }
-      throw new ApiClientError('No se pudo crear el baño privado.', 'ROOM_CREATE_FAILED');
+      throw new ApiClientError(t('room.createFailedText'), 'ROOM_CREATE_FAILED');
     } catch (error) {
-      showToast(
-        'error',
-        'No se pudo crear el baño privado',
-        error && error.message ? error.message : 'Inténtalo de nuevo.'
-      );
+      showToast('error', t('room.createFailedTitle'), errorMessage(error, 'room.createFailedText'));
       creatingRoom = false;
       updateCreateRoomUI();
     }
@@ -1356,12 +1442,12 @@
     event.preventDefault();
     const raw = normalizeName(els.joinRoomInput.value).replace(/\s+/g, '').toUpperCase();
     if (!ROOM_CODE_PATTERN.test(raw)) {
-      showToast('error', 'Código no válido', 'El código debe tener 6 caracteres alfanuméricos (letras o números).');
+      showToast('error', t('room.invalidCodeTitle'), t('room.invalidCodeText'));
       els.joinRoomInput.focus();
       return;
     }
     if (raw === currentRoomCode) {
-      showToast('info', 'Ya estás en esa sala', `El código ${raw} corresponde a esta misma sala.`);
+      showToast('info', t('room.sameRoomTitle'), t('room.sameRoomText', { code: raw }));
       return;
     }
     window.location.assign(`/sala/${raw}`);
@@ -1399,9 +1485,9 @@
     const url = currentShareUrl();
     const ok = await copyText(url);
     if (ok) {
-      showToast('success', 'Enlace copiado', 'Pégalo en WhatsApp, redes sociales o email.', { icon: 'i-copy' });
+      showToast('success', t('link.copiedTitle'), t('link.copiedText'), { icon: 'i-copy' });
     } else {
-      showToast('error', 'No se pudo copiar', `Copia el enlace manualmente: ${url}`);
+      showToast('error', t('link.copyFailedTitle'), t('link.copyManually', { url }));
     }
   }
 
@@ -1410,9 +1496,11 @@
     if (meta.scope !== 'private' || !meta.code) return;
     const ok = await copyText(meta.code);
     if (ok) {
-      showToast('success', 'Código copiado', `Código de la sala: ${meta.code}`, { icon: 'i-copy' });
+      showToast('success', t('private.codeCopiedTitle'), t('private.codeCopiedText', { code: meta.code }), {
+        icon: 'i-copy',
+      });
     } else {
-      showToast('error', 'No se pudo copiar', `Copia el código manualmente: ${meta.code}`);
+      showToast('error', t('link.copyFailedTitle'), t('private.copyCodeManually', { code: meta.code }));
     }
   }
 
@@ -1421,11 +1509,15 @@
     const url = `${window.location.origin}${(room && room.urlPath) || `/sala/${code}`}`;
     const ok = await copyText(url);
     if (ok) {
-      showToast('success', 'Enlace copiado', room ? `${room.name} · ${url.replace(/^https?:\/\//, '')}` : url, {
-        icon: 'i-copy',
-      });
+      const text = room
+        ? t('link.roomCopiedText', {
+            name: localPrivateRoomName(room.ownerName),
+            url: url.replace(/^https?:\/\//, ''),
+          })
+        : url;
+      showToast('success', t('link.copiedTitle'), text, { icon: 'i-copy' });
     } else {
-      showToast('error', 'No se pudo copiar', url);
+      showToast('error', t('link.copyFailedTitle'), t('link.copyManually', { url }));
     }
   }
 
@@ -1436,8 +1528,16 @@
       await navigator.share({ title: payload.title, text: payload.text, url: payload.url });
     } catch (error) {
       if (error && error.name === 'AbortError') return;
-      showToast('error', 'No se pudo compartir', 'Prueba con los botones de WhatsApp, redes sociales o email.');
+      showToast('error', t('room.shareFailedTitle'), t('room.shareFailedText'));
     }
+  }
+
+  function updateRoomErrorText() {
+    if (!els || !els.roomErrorDesc) return;
+    const shown = currentRoomCode || '';
+    els.roomErrorDesc.textContent = shown
+      ? t('room.notFoundDescCode', { code: shown })
+      : t('room.notFoundDescNoCode');
   }
 
   function showRoomNotFound() {
@@ -1445,14 +1545,9 @@
     hideGameSheet();
     if (els.mainLayout) els.mainLayout.hidden = true;
     if (els.roomError) els.roomError.hidden = false;
-    const shown = currentRoomCode || '';
-    if (els.roomErrorDesc) {
-      els.roomErrorDesc.textContent = shown
-        ? `El código «${shown}» no corresponde a ninguna sala privada. Debe tener 6 letras o números; revísalo o pide un enlace nuevo.`
-        : 'El enlace de la sala no es válido.';
-    }
+    updateRoomErrorText();
     if (els.connPill) els.connPill.hidden = true;
-    document.title = 'Sala no encontrada · Baño Libre';
+    document.title = t('title.roomNotFound');
   }
 
   // ------------------------------------------------------------- minijuego en móvil
@@ -1465,10 +1560,11 @@
   function createGameFrame() {
     const iframe = document.createElement('iframe');
     iframe.className = 'game-sheet__iframe';
-    iframe.src = '/juego/saltarin.html';
-    iframe.title = 'Saltarín del Baño';
+    iframe.src = currentLang === 'es' ? '/juego/saltarin.html' : `/juego/saltarin.html?lang=${encodeURIComponent(currentLang)}`;
+    iframe.title = t('game.title');
     iframe.setAttribute('allow', 'autoplay');
-    iframe.setAttribute('aria-label', 'Minijuego Saltarín del Baño');
+    iframe.setAttribute('aria-label', t('game.aria'));
+    iframe.addEventListener('load', () => postGameLanguage());
     return iframe;
   }
 
@@ -1501,7 +1597,7 @@
     gameDismissed = true;
     writeGameHidden(true);
     hideGameSheet();
-    announce('Juego cerrado.');
+    announce(t('announce.gameClosed'));
   }
 
   function syncGameSheet(v) {
@@ -1532,13 +1628,13 @@
 
   function updateDocumentTitle(v) {
     let title;
-    if (v.myTurn) title = '¡Es tu turno! · Baño Libre';
+    if (v.myTurn) title = t('title.turn');
     else if (v.occupant) {
       title = v.iAmOccupant
-        ? `${formatClock(v.elapsed)} · Tu baño · Baño Libre`
-        : 'Baño ocupado · Baño Libre';
+        ? t('title.mine', { time: formatClock(v.elapsed) })
+        : t('title.occupied');
     } else {
-      title = v.queue.length > 0 ? 'Baño disponible · Hay fila · Baño Libre' : 'Baño disponible · Baño Libre';
+      title = v.queue.length > 0 ? t('title.freeQueue') : t('title.free');
     }
     if (document.title !== title) document.title = title;
   }
@@ -1559,60 +1655,63 @@
 
     // ---------------------------------------------------------- héroe
     let theme = 'free';
-    let chipText = 'Disponible';
-    let eyebrow = 'Estado del baño';
-    let title = 'Baño disponible';
+    let chipText = t('state.availableChip');
+    let eyebrow = t('state.roomEyebrow');
+    let title = t('state.availableTitle');
     let desc = '';
 
     if (v.myTurn) {
       theme = 'turn';
-      chipText = 'Tu turno';
-      eyebrow = 'Es tu momento';
-      title = '¡Es tu turno!';
-      desc = 'El baño está libre. Entra ahora y márcalo como ocupado para que la lista siga avanzando.';
+      chipText = t('state.turnChip');
+      eyebrow = t('state.turnEyebrow');
+      title = t('state.turnTitle');
+      desc = t('state.turnDesc');
     } else if (!v.occupant) {
       theme = 'free';
-      chipText = 'Disponible';
-      title = 'Baño disponible';
+      chipText = t('state.availableChip');
+      title = t('state.availableTitle');
       if (v.queue.length === 0) {
-        desc = 'Nadie lo está usando ahora mismo. Si vas a entrar, márcalo para que los demás lo sepan.';
+        desc = t('state.availableDescEmpty');
       } else if (v.iAmQueued) {
-        desc = `El baño está libre. ${v.head.name} tiene el siguiente turno y tú estás en la posición ${v.myIndex + 1} de la lista.`;
+        desc = t('state.availableDescQueuedMine', { name: v.head.name, pos: v.myIndex + 1 });
       } else {
-        desc = `El baño está libre. ${v.head.name} es la siguiente persona de la lista.`;
+        desc = t('state.availableDescNext', { name: v.head.name });
       }
     } else {
       theme = 'busy';
       if (v.iAmOccupant) {
-        chipText = 'Ocupado · Tú';
+        chipText = t('state.occupiedByYouChip');
         if (v.level >= 21) {
-          eyebrow = 'Alarma activa';
-          title = '¡21 minutos! Sal del baño';
-          desc = 'Marca tu salida para detener la alarma y avisar a la siguiente persona.';
+          eyebrow = t('self.eyebrowOverdue');
+          title = t('self.title21');
+          desc = t('self.desc21');
         } else if (v.level >= 20) {
-          eyebrow = 'Casi se acaba el tiempo';
-          title = 'Llevas 20 minutos';
-          desc = 'A los 21 minutos comenzará la alarma continua. Si ya terminaste, pulsa «Salir del baño».';
+          eyebrow = t('self.eyebrow20');
+          title = t('self.title20');
+          desc = t('self.desc20');
         } else if (v.level >= 10) {
-          eyebrow = 'Primer aviso activado';
-          title = 'Llevas 10 minutos';
-          desc = 'El siguiente aviso sonará a los 20 minutos. Recuerda marcar tu salida al terminar.';
+          eyebrow = t('self.eyebrow10');
+          title = t('self.title10');
+          desc = t('self.desc10');
         } else {
-          eyebrow = 'Tu turno en el baño';
-          title = 'Estás usando el baño';
-          desc = 'El temporizador está en marcha. Al terminar, pulsa «Salir del baño».';
+          eyebrow = t('self.eyebrowDefault');
+          title = t('self.title0');
+          desc = t('self.desc0');
         }
       } else {
-        chipText = 'Ocupado';
-        eyebrow = v.level >= 21 ? 'Tiempo excedido' : 'Estado del baño';
-        title = 'Baño ocupado';
-        let base = `${v.occupant.name} está usando el baño.`;
+        chipText = t('state.occupiedChip');
+        eyebrow = v.level >= 21 ? t('state.occupiedEyebrowOverdue') : t('state.roomEyebrow');
+        title = t('state.occupiedTitle');
+        let base = t('state.occupiedBy', { name: v.occupant.name });
         if (v.iAmQueued) {
-          base += ` Estás en la posición ${v.myIndex + 1} de la lista.`;
+          base += t('state.youAreInQueuePos', { pos: v.myIndex + 1 });
         } else if (v.queue.length > 0) {
-          base += ` Hay ${plural(v.queue.length, 'persona esperando', 'personas esperando')}.`;
+          base +=
+            v.queue.length === 1
+              ? t('state.peopleWaitingOne')
+              : t('state.peopleWaitingMany', { count: v.queue.length });
         } else {
-          base += ' Únete a la lista y te avisamos cuando quede libre.';
+          base += t('state.joinHintOccupied');
         }
         desc = base;
       }
@@ -1629,7 +1728,9 @@
     if (v.occupant) {
       els.occupantChip.hidden = false;
       els.occupantAvatar.textContent = initialsOf(v.occupant.name);
-      els.occupantName.textContent = v.iAmOccupant ? `${v.occupant.name} (tú)` : v.occupant.name;
+      els.occupantName.textContent = v.iAmOccupant
+        ? t('timer.youSuffix', { name: v.occupant.name })
+        : v.occupant.name;
     } else {
       els.occupantChip.hidden = true;
     }
@@ -1637,8 +1738,13 @@
     // Temporizador
     els.heroTimer.hidden = !v.occupant;
     if (v.occupant) {
-      els.timerLabel.textContent = v.iAmOccupant ? 'Tu tiempo en el baño' : 'Tiempo en el baño';
-      const chipLabels = { 0: '', 10: 'Aviso de 10 min', 20: 'Aviso de 20 min', 21: 'Tiempo excedido' };
+      els.timerLabel.textContent = v.iAmOccupant ? t('timer.you') : t('timer.other');
+      const chipLabels = {
+        0: '',
+        10: t('timer.chip10'),
+        20: t('timer.chip20'),
+        21: t('timer.chip21'),
+      };
       els.timerChip.hidden = v.level === 0;
       if (v.level > 0) els.timerChip.textContent = chipLabels[v.level];
       updateTimerDom(v);
@@ -1713,37 +1819,25 @@
 
     if (level === 21) {
       sounds.startLongAlarm();
-      showBrowserNotification(
-        '21 minutos en el baño',
-        'La alarma continuará hasta que marques tu salida en Baño Libre.',
-        'bano-libre-alarma-21'
-      );
+      showBrowserNotification(t('alarm.notif21Title'), t('alarm.notif21Text'), 'bano-libre-alarma-21');
       rememberAlarmToast(
-        showToast('error', '¡21 minutos! Marca tu salida', 'La alarma continuará sonando hasta que salgas del baño.', {
+        showToast('error', t('alarm.toast21Title'), t('alarm.toast21Text'), {
           duration: 9000,
         })
       );
     } else if (level === 20) {
       sounds.playBeeps(2);
-      showBrowserNotification(
-        '20 minutos en el baño',
-        'Suenan dos pitidos de 5 segundos. A los 21 minutos sonará la alarma continua.',
-        'bano-libre-alarma-20'
-      );
+      showBrowserNotification(t('alarm.notif20Title'), t('alarm.notif20Text'), 'bano-libre-alarma-20');
       rememberAlarmToast(
-        showToast('info', '20 minutos en el baño', 'Dos pitidos de 5 segundos. A los 21 minutos sonará la alarma continua.', {
+        showToast('info', t('alarm.toast20Title'), t('alarm.toast20Text'), {
           duration: 8000,
         })
       );
     } else if (level === 10) {
       sounds.playBeeps(1);
-      showBrowserNotification(
-        '10 minutos en el baño',
-        'Suena un pitido de 5 segundos. El próximo aviso será a los 20 minutos.',
-        'bano-libre-alarma-10'
-      );
+      showBrowserNotification(t('alarm.notif10Title'), t('alarm.notif10Text'), 'bano-libre-alarma-10');
       rememberAlarmToast(
-        showToast('info', '10 minutos en el baño', 'Un pitido de 5 segundos. El próximo aviso será a los 20 minutos.', {
+        showToast('info', t('alarm.toast10Title'), t('alarm.toast10Text'), {
           duration: 7000,
         })
       );
@@ -1831,12 +1925,8 @@
       wasMyTurn = true;
       showTurnToast();
       sounds.playTurnChime();
-      showBrowserNotification(
-        '¡Es tu turno en Baño Libre!',
-        'El baño está disponible. Entra ahora para no hacer esperar a los demás.',
-        'bano-libre-turno'
-      );
-      announce('¡Es tu turno! El baño está disponible.');
+      showBrowserNotification(t('turn.notifTitle'), t('turn.notifText'), 'bano-libre-turno');
+      announce(t('announce.turn'));
     } else if (!v.myTurn && wasMyTurn) {
       wasMyTurn = false;
       hideTurnToast();
@@ -1851,13 +1941,13 @@
     const prevOcc = previousState.bathroom.occupied ? previousState.bathroom.occupant : null;
 
     if (prevOcc && !v.occupant) {
-      announce(v.queue.length > 0 ? `El baño está disponible. Le toca a ${v.head.name}.` : 'El baño está disponible.');
+      announce(v.queue.length > 0 ? t('announce.freeNext', { name: v.head.name }) : t('announce.free'));
       return;
     }
 
     if (!prevOcc && v.occupant) {
       announce(
-        v.iAmOccupant ? 'Has ocupado el baño. El temporizador está en marcha.' : `${v.occupant.name} está usando el baño.`
+        v.iAmOccupant ? t('announce.youOccupied') : t('announce.occupiedBy', { name: v.occupant.name })
       );
       return;
     }
@@ -1868,14 +1958,14 @@
       const person = added[0];
       announce(
         person.id === clientId
-          ? `Te has unido a la lista en la posición ${v.myIndex + 1}.`
-          : `${person.name} se ha unido a la lista de espera.`
+          ? t('announce.joinedPos', { pos: v.myIndex + 1 })
+          : t('announce.joinedOther', { name: person.name })
       );
       return;
     }
 
     if (v.queue.length < previousState.queue.length) {
-      announce('La lista de espera ha cambiado.');
+      announce(t('announce.queueChanged'));
     }
   }
 
@@ -1956,7 +2046,7 @@
     try {
       response = await fetch(path, options);
     } catch {
-      throw new ApiClientError('No se pudo conectar con el servidor. Revisa la red e inténtalo de nuevo.', 'NETWORK');
+      throw new ApiClientError(t('error.network'), 'NETWORK');
     }
 
     let payload = null;
@@ -1967,10 +2057,8 @@
     }
 
     if (!response.ok || !payload || payload.ok === false) {
-      throw new ApiClientError(
-        (payload && payload.error) || 'No se pudo completar la acción. Inténtalo de nuevo.',
-        (payload && payload.code) || 'HTTP_ERROR'
-      );
+      const code = (payload && payload.code) || 'HTTP_ERROR';
+      throw new ApiClientError((payload && payload.error) || t('error.generic'), code);
     }
 
     return payload;
@@ -2024,7 +2112,7 @@
       })
       .catch((error) => {
         if (error && (error.code === 'NAME_TAKEN' || error.code === 'INVALID_NAME')) {
-          openNameDialog({ required: true, prefill: myName, error: error.message });
+          openNameDialog({ required: true, prefill: myName, error: errorMessage(error, 'name.errorSave') });
         } else {
           autoRegisterAttempt = null;
         }
@@ -2039,9 +2127,9 @@
       return true;
     } catch (error) {
       if (error && (error.code === 'NAME_TAKEN' || error.code === 'INVALID_NAME')) {
-        openNameDialog({ required: true, prefill: myName, error: error.message });
+        openNameDialog({ required: true, prefill: myName, error: errorMessage(error, 'name.errorSave') });
       } else {
-        showToast('error', 'No se pudo conectar', error && error.message ? error.message : 'Inténtalo de nuevo.');
+        showToast('error', t('toast.networkErrorTitle'), errorMessage(error, 'toast.actionFailedText'));
       }
       return false;
     }
@@ -2063,26 +2151,26 @@
 
     if (action === 'leave') {
       const confirmed = await askConfirm({
-        title: '¿Salir de la lista?',
-        message: 'Perderás tu lugar en la fila. Si el baño queda libre, no te avisaremos.',
-        confirmLabel: 'Sí, salir',
+        title: t('confirm.leaveTitle'),
+        message: t('confirm.leaveMsg'),
+        confirmLabel: t('confirm.leaveOk'),
       });
       if (!confirmed) return;
     } else if (action === 'force-exit') {
       if (!view.occupant) return;
       const confirmed = await askConfirm({
-        title: '¿Liberar el baño?',
-        message: `Márcalo solo si ${view.occupant.name} ya salió y olvidó pulsar «Salir del baño». Se detendrán las alarmas y pasará el siguiente turno.`,
-        confirmLabel: 'Sí, está libre',
+        title: t('confirm.forceTitle'),
+        message: t('confirm.forceMsg', { name: view.occupant.name }),
+        confirmLabel: t('confirm.forceOk'),
         danger: true,
       });
       if (!confirmed) return;
     } else if (action === 'skip-head') {
       if (!view.head) return;
       const confirmed = await askConfirm({
-        title: `¿Saltar el turno de ${view.head.name}?`,
-        message: 'Se quitará de la lista y pasará la siguiente persona. Úsalo solo si no está presente o ya se fue.',
-        confirmLabel: 'Saltar turno',
+        title: t('confirm.skipTitle', { name: view.head.name }),
+        message: t('confirm.skipMsg'),
+        confirmLabel: t('confirm.skipOk'),
         danger: true,
       });
       if (!confirmed) return;
@@ -2114,40 +2202,46 @@
         sounds.stopChime();
       } else if (action === 'join' && result.joined) {
         const current = getView();
-        const position = current.myIndex >= 0 ? `Ocupas la posición ${current.myIndex + 1}. ` : '';
-        showToast('success', 'Estás en la lista', `${position}Te avisaremos cuando sea tu turno.`);
+        const text =
+          current.myIndex >= 0
+            ? t('toast.joinedTextPos', { pos: current.myIndex + 1 })
+            : t('toast.joinedText');
+        showToast('success', t('toast.joinedTitle'), text);
       } else if (action === 'leave' && result.left) {
-        showToast('info', 'Has salido de la lista', 'Ya no estás en la fila.');
+        showToast('info', t('toast.leftTitle'), t('toast.leftText'));
       } else if (action === 'exit' && result && !result.forced && !result.alreadyFree) {
         const earned = Number(result.pointsEarned) || 0;
         const total = Number.isFinite(result.totalPoints) ? result.totalPoints : null;
         if (earned > 0) {
-          const extra = total !== null ? ` Ya tienes ${pointsWord(total)} en la clasificación.` : '';
-          showToast('success', `¡Ganaste +${pointsWord(earned)}!`, `Por salir antes de los 10 minutos.${extra}`, {
-            icon: 'i-star',
-            duration: 6000,
-          });
+          const extra = total !== null ? t('toast.pointsTotal', { total: pointsWord(total) }) : '';
+          showToast(
+            'success',
+            t('toast.pointsEarnedTitle', { points: pointsWord(earned) }),
+            t('toast.pointsEarnedText', { extra }),
+            {
+              icon: 'i-star',
+              duration: 6000,
+            }
+          );
         } else {
           const elapsed = Number(result.elapsedMs);
           const tooShort = Number.isFinite(elapsed) && elapsed < minPointsUseMs();
           showToast(
             'info',
-            'Sin puntos esta vez',
-            tooShort
-              ? 'Los puntos se comienzan a generar después de 1 minuto de uso del baño. Esta vez no sumaste.'
-              : 'Para sumar puntos hay que salir antes de los 10 minutos.'
+            t('toast.noPointsTitle'),
+            tooShort ? t('toast.noPointsShort') : t('toast.noPointsLate')
           );
         }
       } else if (action === 'force-exit' && result.forced) {
-        showToast('success', 'Baño liberado', 'El siguiente turno ya está disponible.');
+        showToast('success', t('toast.freedTitle'), t('toast.freedText'));
       } else if (action === 'skip-head' && result.skipped) {
-        const who = result.skippedClient && result.skippedClient.name ? result.skippedClient.name : 'La persona';
-        showToast('info', 'Turno saltado', `${who} salió de la lista.`);
+        const who = result.skippedClient && result.skippedClient.name ? result.skippedClient.name : t('toast.skippedUnknown');
+        showToast('info', t('toast.skippedTitle'), t('toast.skippedText', { name: who }));
       }
     } catch (error) {
       actionPending = null;
       render();
-      showToast('error', 'No se pudo completar', error && error.message ? error.message : 'Inténtalo de nuevo.');
+      showToast('error', t('toast.actionFailedTitle'), errorMessage(error, 'toast.actionFailedText'));
 
       const code = error && error.code;
       if (
@@ -2181,29 +2275,37 @@
     els.nameCounter.classList.toggle('is-over', length > MAX_NAME_LENGTH);
   }
 
+  /** Pinta los textos del diálogo de nombre según el idioma y su modo actual. */
+  function paintNameDialog() {
+    if (!els || !els.nameDialog) return;
+    const required = nameDialogMeta.required;
+    if (nameDialogMeta.conflict) {
+      els.nameEyebrow.textContent = t('name.eyebrowConflict');
+      els.nameTitle.textContent = t('name.titleConflict');
+      els.nameDesc.textContent = t('name.descConflict');
+    } else if (required) {
+      els.nameEyebrow.textContent = t('name.eyebrowStart');
+      els.nameTitle.textContent = t('name.titleStart');
+      els.nameDesc.textContent = t('name.descStart');
+    } else {
+      els.nameEyebrow.textContent = t('name.eyebrowProfile');
+      els.nameTitle.textContent = t('name.titleEdit');
+      els.nameDesc.textContent = t('name.descEdit');
+    }
+
+    els.nameCancel.textContent = t('name.cancel');
+    els.nameSubmitLabel.textContent = required ? t('name.continue') : t('name.save');
+    els.nameInput.placeholder = t('name.placeholder');
+    els.nameLabel.textContent = t('name.label');
+    els.nameCancel.hidden = required;
+  }
+
   function openNameDialog({ required = false, prefill = null, error = null } = {}) {
     if (!els || els.nameDialog.open) return;
     nameDialogRequired = Boolean(required) || !myName;
-    const conflict = Boolean(error) && nameDialogRequired;
+    nameDialogMeta = { required: nameDialogRequired, conflict: Boolean(error) && nameDialogRequired };
 
-    if (conflict) {
-      els.nameEyebrow.textContent = 'Nombre no disponible';
-      els.nameTitle.textContent = 'Elige otro nombre';
-      els.nameDesc.textContent = 'Ese nombre ya está en uso. Escribe otro diferente, de hasta 15 caracteres.';
-    } else if (nameDialogRequired) {
-      els.nameEyebrow.textContent = 'Antes de empezar';
-      els.nameTitle.textContent = '¿Cómo te llamas?';
-      els.nameDesc.textContent =
-        'Lo mostraremos en la lista de espera para que todos sepan a quién le toca. Máximo 15 caracteres y sin repetir.';
-    } else {
-      els.nameEyebrow.textContent = 'Tu perfil';
-      els.nameTitle.textContent = 'Cambiar mi nombre';
-      els.nameDesc.textContent =
-        'El cambio se verá en la lista, en el baño y en la clasificación. Conservarás tus puntos y tu nombre no puede estar repetido.';
-    }
-
-    els.nameCancel.hidden = nameDialogRequired;
-    els.nameSubmitLabel.textContent = nameDialogRequired ? 'Continuar' : 'Guardar';
+    paintNameDialog();
     els.nameInput.value = prefill != null ? prefill : myName || '';
     els.nameSubmit.disabled = false;
     els.nameCancel.disabled = false;
@@ -2229,12 +2331,12 @@
 
     const name = normalizeName(els.nameInput.value);
     if (!name) {
-      showNameError('Escribe un nombre para continuar.');
+      showNameError(t('name.errorEmpty'));
       els.nameInput.focus();
       return;
     }
     if (Array.from(name).length > MAX_NAME_LENGTH) {
-      showNameError(`El nombre no puede superar los ${MAX_NAME_LENGTH} caracteres.`);
+      showNameError(t('name.errorTooLong', { max: MAX_NAME_LENGTH }));
       els.nameInput.focus();
       return;
     }
@@ -2253,14 +2355,16 @@
       render();
 
       if (!previousName) {
-        showToast('success', `Hola, ${myName}`, 'Ya puedes ocupar el baño o unirte a la lista.');
+        showToast('success', t('name.helloTitle', { name: myName }), t('name.helloText'), { icon: 'i-check' });
       } else if (previousName !== myName) {
-        showToast('success', 'Nombre actualizado', `Ahora te llamas ${myName}. Conservas tus puntos.`);
+        showToast('success', t('name.updatedTitle'), t('name.updatedText', { name: myName }), { icon: 'i-check' });
       }
     } catch (error) {
-      showNameError(
-        error && error.message ? error.message : 'No se pudo guardar el nombre. Inténtalo de nuevo.'
-      );
+      if (error && error.code === 'NAME_TAKEN' && nameDialogRequired) {
+        nameDialogMeta = { required: true, conflict: true };
+        paintNameDialog();
+      }
+      showNameError(errorMessage(error, 'name.errorSave'));
       els.nameInput.focus();
       els.nameInput.select();
     } finally {
@@ -2276,15 +2380,15 @@
     if (resolve) resolve(result);
   }
 
-  function askConfirm({ title, message, confirmLabel = 'Confirmar', cancelLabel = 'Cancelar', danger = false }) {
+  function askConfirm({ title, message, confirmLabel, cancelLabel = null, danger = false }) {
     return new Promise((resolve) => {
       if (confirmResolver) settleConfirm(false);
       confirmResolver = resolve;
 
       els.confirmTitle.textContent = title;
       els.confirmDesc.textContent = message;
-      els.confirmOk.textContent = confirmLabel;
-      els.confirmCancel.textContent = cancelLabel;
+      els.confirmOk.textContent = confirmLabel || t('confirm.ok');
+      els.confirmCancel.textContent = cancelLabel || t('confirm.cancel');
       els.confirmOk.classList.toggle('btn-danger', Boolean(danger));
       els.confirmOk.classList.toggle('btn-primary', !danger);
 
@@ -2296,10 +2400,59 @@
   // ------------------------------------------------------------- conexión SSE
 
   function setConnection(status) {
+    currentConnectionStatus = status;
     if (!els) return;
     els.connPill.dataset.state = status;
     els.connText.textContent =
-      status === 'online' ? 'En línea' : status === 'offline' ? 'Reconectando…' : 'Conectando…';
+      status === 'online' ? t('conn.online') : status === 'offline' ? t('conn.offline') : t('conn.connecting');
+  }
+
+  /** Cambia el idioma de toda la interfaz sin recargar ni perder el estado. */
+  function setLanguage(lang) {
+    if (!SUPPORTED_LANGS.includes(lang)) return;
+    if (lang === currentLang) {
+      applyStaticTranslations();
+      return;
+    }
+
+    currentLang = lang;
+    storage.set(LANG_STORAGE_KEY, currentLang);
+    applyStaticTranslations();
+
+    if (els) {
+      if (els.nameDialog && els.nameDialog.open) {
+        paintNameDialog();
+        if (els.nameError && !els.nameError.hidden) {
+          // Vuelve a calcular el error visible en el nuevo idioma.
+          const raw = normalizeName(els.nameInput.value);
+          if (!raw) showNameError(t('name.errorEmpty'));
+          else if (Array.from(raw).length > MAX_NAME_LENGTH) {
+            showNameError(t('name.errorTooLong', { max: MAX_NAME_LENGTH }));
+          } else if (nameDialogMeta.conflict) {
+            showNameError(t('error.NAME_TAKEN'));
+          } else {
+            clearNameError();
+          }
+        }
+      }
+      clearRegularToasts();
+      updateProfileUI();
+      updateAlertsUI();
+      setConnection(currentConnectionStatus);
+      if (turnToastEl) showTurnToast();
+
+      if (roomUnavailable) {
+        updateRoomErrorText();
+        document.title = t('title.roomNotFound');
+      } else if (state) {
+        render();
+      } else {
+        document.title = t('meta.title');
+      }
+      postGameLanguage();
+    }
+
+    announce(t('announce.langChanged'));
   }
 
   function startPollingFallback() {
@@ -2376,6 +2529,7 @@
       profileBtn: byId('profile-btn'),
       profileAvatar: byId('profile-avatar'),
       profileName: byId('profile-name'),
+      profileSr: byId('profile-sr'),
 
       mainLayout: byId('main-layout'),
       roomContext: byId('room-context'),
@@ -2454,6 +2608,7 @@
       nameEyebrow: byId('name-dialog-eyebrow'),
       nameTitle: byId('name-dialog-title'),
       nameDesc: byId('name-dialog-desc'),
+      nameLabel: document.querySelector('label[for="name-input"]'),
       nameInput: byId('name-input'),
       nameCounter: byId('name-counter'),
       nameError: byId('name-error'),
@@ -2480,6 +2635,10 @@
 
     els.alertsBtn.addEventListener('click', () => {
       void handleAlertsClick();
+    });
+
+    document.querySelectorAll('.lang-btn').forEach((button) => {
+      button.addEventListener('click', () => setLanguage(button.dataset.lang));
     });
 
     els.profileBtn.addEventListener('click', () => openNameDialog({ required: false }));
@@ -2571,11 +2730,13 @@
 
   async function init() {
     cacheDom();
+    applyStaticTranslations();
     bindEvents();
     updateProfileUI();
     updateAlertsUI();
     render();
     setConnection('connecting');
+    if (!state && !roomUnavailable) document.title = t('meta.title');
 
     // Primero se comprueba que la sala existe (si es una URL /sala/CODIGO).
     const initial = await fetchInitialState();

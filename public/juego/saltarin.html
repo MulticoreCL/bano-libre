@@ -289,19 +289,19 @@
 <body>
 <main class="pagina">
   <header class="cabecera">
-    <span class="marca">Saltarín del baño</span>
-    <span class="lema">Salta · Aguanta · Llega</span>
+    <span class="marca" data-i18n="brand.name">Saltarín del baño</span>
+    <span class="lema" data-i18n="brand.motto">Salta · Aguanta · Llega</span>
   </header>
 
-  <section class="marco" id="escenario" data-estado="inicio" tabindex="-1" aria-label="Juego Saltarín del Baño">
-    <canvas id="lienzo" role="img" aria-label="Saltarín corre por un baño esquivando basinicas, rollos de papel higiénico y cacas.">
+  <section class="marco" id="escenario" data-estado="inicio" tabindex="-1" aria-label="Juego Saltarín del Baño" data-i18n-aria-label="game.stageAria">
+    <canvas id="lienzo" role="img" aria-label="Saltarín corre por un baño esquivando basinicas, rollos de papel higiénico y cacas." data-i18n-aria-label="game.canvasAria">
       Tu navegador no admite canvas; actualízalo para jugar.
     </canvas>
 
     <div class="hud" id="hud">
-      <div class="marcador"><span>PUNTOS</span><strong id="puntos">00000</strong></div>
+      <div class="marcador"><span data-i18n="hud.points">PUNTOS</span><strong id="puntos">00000</strong></div>
       <div class="grupo-hud">
-        <div class="marcador record"><span>RÉCORD</span><strong id="record">00000</strong></div>
+        <div class="marcador record"><span data-i18n="hud.best">RÉCORD</span><strong id="record">00000</strong></div>
         <button class="btn-icono" id="btn-sonido" type="button" aria-label="Silenciar sonido" aria-pressed="false" title="Sonido (M)">
           <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true">
             <path d="M4 9.2v5.6h3.7l4.8 3.8V5.4L7.7 9.2H4z" fill="currentColor"/>
@@ -322,69 +322,186 @@
 
     <div class="capa" id="capa-inicio">
       <div class="panel panel-inicio">
-        <span class="etiqueta">EDICIÓN BAÑO</span>
-        <h1 class="titulo">Saltarín<span class="excl">!</span></h1>
-        <p class="bajada">Salta <b class="tb">basinicas</b>, <b class="tp">rollos de papel</b> y <b class="tc">cacas</b>.<br>Corre al baño... ¡y no te tropieces!</p>
-        <ul class="peligros" aria-label="Obstáculos">
-          <li><i style="--c:#bfe6ea"></i>Basinica</li>
-          <li><i style="--c:#8ec9ec"></i>Papel higiénico</li>
-          <li><i style="--c:#a96438"></i>Caca</li>
+        <span class="etiqueta" data-i18n="start.eyebrow">EDICIÓN BAÑO</span>
+        <h1 class="titulo"><span data-i18n="start.title">Saltarín</span><span class="excl">!</span></h1>
+        <p class="bajada" data-i18n-html="start.desc">Salta <b class="tb">basinicas</b>, <b class="tp">rollos de papel</b> y <b class="tc">cacas</b>.<br>Corre al baño... ¡y no te tropieces!</p>
+        <ul class="peligros" aria-label="Obstáculos" data-i18n-aria-label="start.hazardsAria">
+          <li><i style="--c:#bfe6ea"></i><span data-i18n="start.hazardSink">Basinica</span></li>
+          <li><i style="--c:#8ec9ec"></i><span data-i18n="start.hazardPaper">Papel higiénico</span></li>
+          <li><i style="--c:#a96438"></i><span data-i18n="start.hazardPoop">Caca</span></li>
         </ul>
         <button class="btn" id="btn-jugar" type="button">
-          Jugar
+          <span data-i18n="start.play">Jugar</span>
           <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M8 5.5v13l11-6.5L8 5.5z" fill="currentColor"/></svg>
         </button>
-        <p class="pista"><kbd>Espacio</kbd> o toca para saltar · mantén para saltar más alto</p>
-        <span class="mini-record">Récord <b id="record-inicio">00000</b></span>
+        <p class="pista" data-i18n-html="start.hint"><kbd>Espacio</kbd> o toca para saltar · mantén para saltar más alto</p>
+        <span class="mini-record"><span data-i18n="start.best">Récord</span> <b id="record-inicio">00000</b></span>
       </div>
     </div>
 
     <div class="capa" id="capa-pausa" hidden>
       <div class="panel panel-pausa" role="dialog" aria-labelledby="titulo-pausa">
-        <span class="etiqueta etiqueta-amarilla">EN PAUSA</span>
-        <h2 class="titulo-fin" id="titulo-pausa">¿Un respiro?</h2>
-        <p class="frase">El baño te espera.</p>
+        <span class="etiqueta etiqueta-amarilla" data-i18n="pause.eyebrow">EN PAUSA</span>
+        <h2 class="titulo-fin" id="titulo-pausa" data-i18n="pause.title">¿Un respiro?</h2>
+        <p class="frase" data-i18n="pause.desc">El baño te espera.</p>
         <button class="btn menta" id="btn-seguir" type="button">
-          Seguir
+          <span data-i18n="pause.resume">Seguir</span>
           <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M8 5.5v13l11-6.5L8 5.5z" fill="currentColor"/></svg>
         </button>
-        <p class="pista"><kbd>P</kbd> o <kbd>Esc</kbd> para continuar</p>
+        <p class="pista" data-i18n-html="pause.hint"><kbd>P</kbd> o <kbd>Esc</kbd> para continuar</p>
       </div>
     </div>
 
     <div class="capa" id="capa-fin" hidden>
       <div class="panel panel-fin" role="dialog" aria-labelledby="titulo-fin">
-        <span class="etiqueta etiqueta-coral">FIN DE LA CARRERA</span>
-        <h2 class="titulo-fin" id="titulo-fin">¡PLOP!</h2>
-        <p class="frase" id="fin-frase">Casi llegas al baño.</p>
+        <span class="etiqueta etiqueta-coral" data-i18n="fin.eyebrow">FIN DE LA CARRERA</span>
+        <h2 class="titulo-fin" id="titulo-fin" data-i18n="fin.title">¡PLOP!</h2>
+        <p class="frase" id="fin-frase" data-i18n="fin.phrase2">Casi llegas al baño.</p>
         <div class="resultados">
-          <div class="dato"><span>PUNTOS</span><strong id="fin-puntos">00000</strong></div>
-          <div class="dato"><span>RÉCORD</span><strong id="fin-record">00000</strong></div>
+          <div class="dato"><span data-i18n="hud.points">PUNTOS</span><strong id="fin-puntos">00000</strong></div>
+          <div class="dato"><span data-i18n="hud.best">RÉCORD</span><strong id="fin-record">00000</strong></div>
         </div>
-        <span class="insignia" id="fin-insignia" hidden>¡NUEVO RÉCORD!</span>
+        <span class="insignia" id="fin-insignia" hidden data-i18n="fin.newBest">¡NUEVO RÉCORD!</span>
         <div>
           <button class="btn" id="btn-reintentar" type="button">
-            Otro intento
+            <span data-i18n="fin.retry">Otro intento</span>
             <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M8 5.5v13l11-6.5L8 5.5z" fill="currentColor"/></svg>
           </button>
         </div>
-        <p class="pista"><kbd>Espacio</kbd> o toca para reintentar</p>
+        <p class="pista" data-i18n-html="fin.hint"><kbd>Espacio</kbd> o toca para reintentar</p>
       </div>
     </div>
   </section>
 
   <footer class="pie">
-    <span class="solo-escritorio"><kbd>Espacio</kbd> / <kbd>↑</kbd> saltar</span>
-    <span class="solo-escritorio"><kbd>P</kbd> pausa</span>
-    <span class="solo-escritorio"><kbd>M</kbd> sonido</span>
-    <span class="solo-escritorio">Mantén pulsado para saltar más alto</span>
-    <span class="solo-tactil">Toca para saltar · mantén pulsado para saltar más alto</span>
+    <span class="solo-escritorio" data-i18n-html="footer.jump"><kbd>Espacio</kbd> / <kbd>↑</kbd> saltar</span>
+    <span class="solo-escritorio" data-i18n-html="footer.pause"><kbd>P</kbd> pausa</span>
+    <span class="solo-escritorio" data-i18n-html="footer.sound"><kbd>M</kbd> sonido</span>
+    <span class="solo-escritorio" data-i18n="footer.hold">Mantén pulsado para saltar más alto</span>
+    <span class="solo-tactil" data-i18n="footer.tap">Toca para saltar · mantén pulsado para saltar más alto</span>
   </footer>
 </main>
 
 <script>
 (() => {
   'use strict';
+
+  /* ============ Idiomas (español por defecto, inglés) ============ */
+  const TEXTOS = {
+    es: {
+      'doc.title': 'Saltarín del Baño',
+      'doc.description': 'Saltarín del Baño: un minijuego ligero para saltar basinicas, rollos de papel higiénico y cacas.',
+      'brand.name': 'Saltarín del baño',
+      'brand.motto': 'Salta · Aguanta · Llega',
+      'game.stageAria': 'Juego Saltarín del Baño',
+      'game.canvasAria': 'Saltarín corre por un baño esquivando basinicas, rollos de papel higiénico y cacas.',
+      'hud.points': 'PUNTOS',
+      'hud.best': 'RÉCORD',
+      'start.eyebrow': 'EDICIÓN BAÑO',
+      'start.title': 'Saltarín',
+      'start.desc': 'Salta <b class="tb">basinicas</b>, <b class="tp">rollos de papel</b> y <b class="tc">cacas</b>.<br>Corre al baño... ¡y no te tropieces!',
+      'start.hazardsAria': 'Obstáculos',
+      'start.hazardSink': 'Basinica',
+      'start.hazardPaper': 'Papel higiénico',
+      'start.hazardPoop': 'Caca',
+      'start.play': 'Jugar',
+      'start.hint': '<kbd>Espacio</kbd> o toca para saltar · mantén para saltar más alto',
+      'start.best': 'Récord',
+      'pause.eyebrow': 'EN PAUSA',
+      'pause.title': '¿Un respiro?',
+      'pause.desc': 'El baño te espera.',
+      'pause.resume': 'Seguir',
+      'pause.hint': '<kbd>P</kbd> o <kbd>Esc</kbd> para continuar',
+      'pause.ariaResume': 'Reanudar partida',
+      'pause.ariaPause': 'Pausar partida',
+      'fin.eyebrow': 'FIN DE LA CARRERA',
+      'fin.title': '¡PLOP!',
+      'fin.phrase1': 'Te quedaste en la puerta del baño.',
+      'fin.phrase2': 'Casi llegas al baño.',
+      'fin.phrase3': 'Necesitas un baño más cercano.',
+      'fin.phrase4': '¡Aguantaste como un campeón!',
+      'fin.newBest': '¡NUEVO RÉCORD!',
+      'fin.retry': 'Otro intento',
+      'fin.hint': '<kbd>Espacio</kbd> o toca para reintentar',
+      'footer.jump': '<kbd>Espacio</kbd> / <kbd>↑</kbd> saltar',
+      'footer.pause': '<kbd>P</kbd> pausa',
+      'footer.sound': '<kbd>M</kbd> sonido',
+      'footer.hold': 'Mantén pulsado para saltar más alto',
+      'footer.tap': 'Toca para saltar · mantén pulsado para saltar más alto',
+      'sound.mute': 'Silenciar sonido',
+      'sound.unmute': 'Activar sonido',
+      'sound.muteHint': 'Silenciar sonido (M)',
+      'sound.unmuteHint': 'Activar sonido (M)',
+      'toast.maxSpeed': '¡VELOCIDAD MÁXIMA!',
+      'toast.night': '¡SE HIZO DE NOCHE!',
+      'toast.sunrise': '¡AMANECIÓ!',
+      'toast.level': '¡NIVEL {n}!',
+    },
+    en: {
+      'doc.title': 'Potty Jump',
+      'doc.description': 'Potty Jump: a light mini-game about jumping over little sinks, toilet rolls and poops.',
+      'brand.name': 'Potty Jump',
+      'brand.motto': 'Jump · Hold on · Make it',
+      'game.stageAria': 'Potty Jump game',
+      'game.canvasAria': 'The runner sprints through a bathroom dodging little sinks, toilet rolls and poops.',
+      'hud.points': 'POINTS',
+      'hud.best': 'BEST',
+      'start.eyebrow': 'BATHROOM EDITION',
+      'start.title': 'Potty Jump',
+      'start.desc': 'Jump over <b class="tb">little sinks</b>, <b class="tp">toilet rolls</b> and <b class="tc">poops</b>.<br>Run to the bathroom... don\'t trip!',
+      'start.hazardsAria': 'Obstacles',
+      'start.hazardSink': 'Little sink',
+      'start.hazardPaper': 'Toilet roll',
+      'start.hazardPoop': 'Poop',
+      'start.play': 'Play',
+      'start.hint': '<kbd>Space</kbd> or tap to jump · hold to jump higher',
+      'start.best': 'Best',
+      'pause.eyebrow': 'PAUSED',
+      'pause.title': 'Need a breather?',
+      'pause.desc': 'The bathroom is waiting.',
+      'pause.resume': 'Resume',
+      'pause.hint': '<kbd>P</kbd> or <kbd>Esc</kbd> to continue',
+      'pause.ariaResume': 'Resume game',
+      'pause.ariaPause': 'Pause game',
+      'fin.eyebrow': 'END OF THE RUN',
+      'fin.title': 'PLOP!',
+      'fin.phrase1': 'You stopped at the bathroom door.',
+      'fin.phrase2': 'So close to the bathroom.',
+      'fin.phrase3': 'You need a closer bathroom.',
+      'fin.phrase4': 'You held on like a champion!',
+      'fin.newBest': 'NEW BEST!',
+      'fin.retry': 'Try again',
+      'fin.hint': '<kbd>Space</kbd> or tap to try again',
+      'footer.jump': '<kbd>Space</kbd> / <kbd>↑</kbd> jump',
+      'footer.pause': '<kbd>P</kbd> pause',
+      'footer.sound': '<kbd>M</kbd> sound',
+      'footer.hold': 'Hold to jump higher',
+      'footer.tap': 'Tap to jump · hold to jump higher',
+      'sound.mute': 'Mute sound',
+      'sound.unmute': 'Turn sound on',
+      'sound.muteHint': 'Mute sound (M)',
+      'sound.unmuteHint': 'Turn sound on (M)',
+      'toast.maxSpeed': 'MAX SPEED!',
+      'toast.night': 'NIGHTFALL!',
+      'toast.sunrise': 'SUNRISE!',
+      'toast.level': 'LEVEL {n}!',
+    },
+  };
+
+  const parametros = new URLSearchParams(window.location.search);
+  let idioma = parametros.get('lang') === 'en' ? 'en' : 'es';
+
+  function texto(clave, variables) {
+    const diccionario = TEXTOS[idioma] || TEXTOS.es;
+    let valor = diccionario[clave] !== undefined ? diccionario[clave] : TEXTOS.es[clave];
+    if (valor === undefined) valor = clave;
+    if (variables) {
+      valor = valor.replace(/\{(\w+)\}/g, (coincidencia, nombre) =>
+        variables[nombre] !== undefined && variables[nombre] !== null ? String(variables[nombre]) : coincidencia
+      );
+    }
+    return valor;
+  }
 
   /* ============ Utilidades ============ */
   const $ = id => document.getElementById(id);
@@ -556,7 +673,7 @@
     toastEl.classList.remove('visible');
   }
 
-  function ponerEstado(nuevo) {
+  function ponerEstado(nuevo, enfocar = true) {
     estado = nuevo;
     escenario.dataset.estado = nuevo;
     capaInicio.hidden = nuevo !== 'inicio';
@@ -564,10 +681,11 @@
     capaFin.hidden = nuevo !== 'fin';
     btnPausa.hidden = nuevo === 'inicio' || nuevo === 'fin';
     btnPausa.classList.toggle('pausado', nuevo === 'pausa');
-    btnPausa.setAttribute('aria-label', nuevo === 'pausa' ? 'Reanudar partida' : 'Pausar partida');
+    btnPausa.setAttribute('aria-label', nuevo === 'pausa' ? texto('pause.ariaResume') : texto('pause.ariaPause'));
     const ocultarHUD = nuevo === 'inicio' || nuevo === 'fin';
     hud.inert = ocultarHUD;
     btnSonido.tabIndex = ocultarHUD ? -1 : 0;
+    if (!enfocar) return;
     if (nuevo === 'fin') btnReintentar.focus({ preventScroll: true });
     else if (nuevo === 'pausa') btnSeguir.focus({ preventScroll: true });
     else if (nuevo === 'jugando') escenario.focus({ preventScroll: true });
@@ -576,7 +694,46 @@
   function aplicarSonido() {
     btnSonido.classList.toggle('silenciado', silencio);
     btnSonido.setAttribute('aria-pressed', String(silencio));
-    btnSonido.title = silencio ? 'Activar sonido (M)' : 'Silenciar sonido (M)';
+    btnSonido.title = silencio ? texto('sound.unmuteHint') : texto('sound.muteHint');
+    btnSonido.setAttribute('aria-label', silencio ? texto('sound.unmute') : texto('sound.mute'));
+  }
+
+  function claveFraseFinal(final) {
+    if (final < 100) return 'fin.phrase1';
+    if (final < 250) return 'fin.phrase2';
+    if (final < 500) return 'fin.phrase3';
+    return 'fin.phrase4';
+  }
+
+  function aplicarIdioma(nuevo) {
+    if (nuevo !== 'es' && nuevo !== 'en') return;
+    idioma = nuevo;
+    document.documentElement.lang = idioma;
+    document.title = texto('doc.title');
+
+    const metaDescripcion = document.querySelector('meta[name="description"]');
+    if (metaDescripcion) metaDescripcion.setAttribute('content', texto('doc.description'));
+
+    document.querySelectorAll('[data-i18n]').forEach(el => {
+      el.textContent = texto(el.dataset.i18n);
+    });
+    document.querySelectorAll('[data-i18n-html]').forEach(el => {
+      el.innerHTML = texto(el.dataset.i18nHtml);
+    });
+    document.querySelectorAll('[data-i18n-aria-label]').forEach(el => {
+      el.setAttribute('aria-label', texto(el.dataset.i18nAriaLabel));
+    });
+    document.querySelectorAll('[data-i18n-title]').forEach(el => {
+      el.setAttribute('title', texto(el.dataset.i18nTitle));
+    });
+
+    aplicarSonido();
+    ponerEstado(estado, false);
+    if (estado === 'fin') {
+      const final = parseInt(finPuntos.textContent, 10) || 0;
+      finFrase.textContent = texto(claveFraseFinal(final));
+    }
+    ocultarToast();
   }
   function alternarSonido() {
     silencio = !silencio;
@@ -684,12 +841,12 @@
     nivel++;
     velocidadBase = Math.min(TOPE_VELOCIDAD, 380 + nivel * 22);
     if (nivel === 21) {
-      mostrarToast('¡VELOCIDAD MÁXIMA!');
+      mostrarToast(texto('toast.maxSpeed'));
     } else if (nivel % 5 === 0) {
       nocheObjetivo = nocheObjetivo ? 0 : 1;
-      mostrarToast(nocheObjetivo ? '¡SE HIZO DE NOCHE!' : '¡AMANECIÓ!');
+      mostrarToast(texto(nocheObjetivo ? 'toast.night' : 'toast.sunrise'));
     } else {
-      mostrarToast('¡NIVEL ' + nivel + '!');
+      mostrarToast(texto('toast.level', { n: nivel }));
     }
     sonidoHito();
   }
@@ -840,13 +997,7 @@
     finPuntos.textContent = formatear(final);
     finRecord.textContent = formatear(mejor);
     finInsignia.hidden = !nuevoRecord;
-    finFrase.textContent = final < 100
-      ? 'Te quedaste en la puerta del baño.'
-      : final < 250
-        ? 'Casi llegas al baño.'
-        : final < 500
-          ? 'Necesitas un baño más cercano.'
-          : '¡Aguantaste como un campeón!';
+    finFrase.textContent = texto(claveFraseFinal(final));
     bufferSalto = 0;
     sobreTiempo = 0;
     sacudida = menosMovimiento ? 0 : 11;
@@ -1608,9 +1759,16 @@
   window.addEventListener('resize', redimensionar);
   window.addEventListener('orientationchange', () => setTimeout(redimensionar, 120));
 
+  window.addEventListener('message', e => {
+    if (e.source !== window.parent) return;
+    if (window.location.origin !== 'null' && e.origin !== window.location.origin) return;
+    if (!e.data || e.data.type !== 'bano-libre-lang') return;
+    aplicarIdioma(e.data.lang);
+  });
+
   /* ============ Arranque ============ */
   redimensionar();
-  aplicarSonido();
+  aplicarIdioma(idioma);
   actualizarHUD();
   recordInicioEl.textContent = formatear(mejor);
   ponerEstado('inicio');
