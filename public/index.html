@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f766e">
+  <meta name="description" content="Lista de espera para el baño en red local: turnos en tiempo real, avisos y alarmas por tiempo de uso.">
+  <title>Baño Libre · Lista de espera</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <!-- Iconos SVG reutilizables (sin dependencias externas) -->
+  <svg xmlns="http://www.w3.org/2000/svg" class="svg-sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-toilet" viewBox="0 0 24 24">
+      <path d="M7 12h13a1 1 0 0 1 1 1 5 5 0 0 1-5 5h-.598a.5.5 0 0 0-.424.765l1.544 2.47a.5.5 0 0 1-.424.765H5.402a.5.5 0 0 1-.424-.765L7 18"/>
+      <path d="M8 18a5 5 0 0 1-5-5V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8"/>
+    </symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24">
+      <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/>
+      <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>
+    </symbol>
+    <symbol id="i-bell-ring" viewBox="0 0 24 24">
+      <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/>
+      <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>
+      <path d="M2 8c0-2.2.7-4.3 2-6"/>
+      <path d="M22 8a10 10 0 0 0-2-6"/>
+    </symbol>
+    <symbol id="i-pencil" viewBox="0 0 24 24">
+      <path d="M12 20h9"/>
+      <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+    </symbol>
+    <symbol id="i-users" viewBox="0 0 24 24">
+      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
+      <circle cx="9" cy="7" r="4"/>
+      <path d="M22 21v-2a4 4 0 0 0-3-3.87"/>
+      <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+    </symbol>
+    <symbol id="i-login" viewBox="0 0 24 24">
+      <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/>
+      <polyline points="10 17 15 12 10 7"/>
+      <line x1="15" x2="3" y1="12" y2="12"/>
+    </symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24">
+      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
+      <polyline points="16 17 21 12 16 7"/>
+      <line x1="21" x2="9" y1="12" y2="12"/>
+    </symbol>
+    <symbol id="i-volume" viewBox="0 0 24 24">
+      <path d="M11 5 6 9H2v6h4l5 4V5Z"/>
+      <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+      <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+    </symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24">
+      <path d="M5 12h14"/>
+      <path d="m12 5 7 7-7 7"/>
+    </symbol>
+    <symbol id="i-check" viewBox="0 0 24 24">
+      <path d="M20 6 9 17l-5-5"/>
+    </symbol>
+    <symbol id="i-x" viewBox="0 0 24 24">
+      <path d="M18 6 6 18"/>
+      <path d="m6 6 12 12"/>
+    </symbol>
+    <symbol id="i-info" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="10"/>
+      <path d="M12 16v-4"/>
+      <path d="M12 8h.01"/>
+    </symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="10"/>
+      <polyline points="12 6 12 12 16 14"/>
+    </symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24">
+      <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/>
+      <path d="M12 9v4"/>
+      <path d="M12 17h.01"/>
+    </symbol>
+    <symbol id="i-flame" viewBox="0 0 24 24">
+      <path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>
+    </symbol>
+    <symbol id="i-door" viewBox="0 0 24 24">
+      <path d="M13 4h3a2 2 0 0 1 2 2v14"/>
+      <path d="M2 20h20"/>
+      <path d="M6 20V6a2 2 0 0 1 2-2h3v16"/>
+      <path d="M11 12h.01"/>
+    </symbol>
+  </svg>
+
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Baño Libre, inicio">
+      <span class="brand-mark" aria-hidden="true">
+        <svg class="icon"><use href="#i-toilet"></use></svg>
+      </span>
+      <span class="brand-text">
+        <span class="brand-name">Baño Libre</span>
+        <span class="brand-tag">Lista de espera</span>
+      </span>
+    </a>
+
+    <div class="topbar-actions">
+      <span class="conn-pill" id="conn-pill" data-state="connecting" role="status" title="Conexión en tiempo real con el servidor">
+        <span class="conn-dot" aria-hidden="true"></span>
+        <span id="conn-text">Conectando…</span>
+      </span>
+      <button class="alerts-btn" id="alerts-btn" type="button" data-state="idle" title="Activar sonido y notificaciones">
+        <svg class="icon" aria-hidden="true"><use id="alerts-icon-use" href="#i-bell"></use></svg>
+        <span id="alerts-label">Activar avisos</span>
+      </button>
+      <button class="profile-chip" id="profile-btn" type="button" title="Cambiar mi nombre">
+        <span class="avatar" id="profile-avatar" aria-hidden="true">?</span>
+        <span class="profile-chip__name" id="profile-name">Tú</span>
+        <svg class="icon icon--xs" aria-hidden="true"><use href="#i-pencil"></use></svg>
+        <span class="sr-only">Cambiar mi nombre</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="hero-card" id="hero-card" data-theme="free" data-level="0" aria-labelledby="hero-title">
+      <div class="hero-decor" aria-hidden="true">
+        <span class="hero-blob hero-blob--one"></span>
+        <span class="hero-blob hero-blob--two"></span>
+        <svg class="icon hero-art"><use href="#i-toilet"></use></svg>
+      </div>
+
+      <div class="hero-content">
+        <div class="hero-top">
+          <span class="status-chip" id="status-chip">
+            <span class="status-chip__dot" aria-hidden="true"></span>
+            <span id="status-chip-text">Conectando</span>
+          </span>
+          <span class="occupant-chip" id="occupant-chip" hidden>
+            <span class="occupant-chip__avatar" id="occupant-avatar" aria-hidden="true">A</span>
+            <span class="occupant-chip__text">
+              <span class="occupant-chip__label">Ocupado por</span>
+              <strong id="occupant-name">—</strong>
+            </span>
+          </span>
+        </div>
+
+        <p class="hero-eyebrow" id="hero-eyebrow">Estado del baño</p>
+        <h1 class="hero-title" id="hero-title">Conectando…</h1>
+        <p class="hero-desc" id="hero-desc">Estamos consultando el estado del baño.</p>
+
+        <div class="hero-timer" id="hero-timer" hidden role="timer" aria-live="off">
+          <div class="hero-timer__head">
+            <span class="hero-timer__label" id="timer-label">Tiempo en el baño</span>
+            <span class="timer-chip" id="timer-chip" hidden></span>
+          </div>
+          <div class="hero-timer__value" id="timer-value">00:00</div>
+          <div class="timer-track" aria-hidden="true">
+            <div class="timer-fill" id="timer-fill"></div>
+            <span class="timer-tick timer-tick--10"></span>
+            <span class="timer-tick timer-tick--20"></span>
+          </div>
+          <div class="timer-legend" aria-hidden="true">
+            <span>0</span>
+            <span>10 min</span>
+            <span>20 min</span>
+            <span>21+ min</span>
+          </div>
+        </div>
+
+        <div class="hero-actions" id="hero-actions"></div>
+        <p class="hero-hint" id="hero-hint"></p>
+      </div>
+    </section>
+
+    <section class="thresholds" aria-label="Avisos por tiempo de uso">
+      <article class="threshold-card" data-level="10">
+        <div class="threshold-card__top">
+          <span class="threshold-time"><strong>10</strong><span>min</span></span>
+          <span class="threshold-state" data-state-label>En espera</span>
+        </div>
+        <h3 class="threshold-title">Primer aviso</h3>
+        <p class="threshold-desc">Un pitido de 5 segundos.</p>
+      </article>
+
+      <article class="threshold-card" data-level="20">
+        <div class="threshold-card__top">
+          <span class="threshold-time"><strong>20</strong><span>min</span></span>
+          <span class="threshold-state" data-state-label>En espera</span>
+        </div>
+        <h3 class="threshold-title">Segundo aviso</h3>
+        <p class="threshold-desc">Dos pitidos de 5 segundos.</p>
+      </article>
+
+      <article class="threshold-card" data-level="21">
+        <div class="threshold-card__top">
+          <span class="threshold-time"><strong>21</strong><span>min+</span></span>
+          <span class="threshold-state" data-state-label>En espera</span>
+        </div>
+        <h3 class="threshold-title">Alarma continua</h3>
+        <p class="threshold-desc">Suena sin parar hasta que marques tu salida.</p>
+      </article>
+    </section>
+
+    <div class="lower-grid">
+      <section class="card queue-card" aria-labelledby="queue-title">
+        <header class="card-head">
+          <div>
+            <p class="eyebrow">En directo</p>
+            <h2 id="queue-title">Lista de espera <span class="count-badge" id="queue-count">0</span></h2>
+          </div>
+          <span class="card-icon" aria-hidden="true">
+            <svg class="icon"><use href="#i-users"></use></svg>
+          </span>
+        </header>
+
+        <ol class="queue-list" id="queue-list"></ol>
+
+        <div class="queue-empty" id="queue-empty">
+          <span class="queue-empty__icon" aria-hidden="true">
+            <svg class="icon"><use href="#i-users"></use></svg>
+          </span>
+          <div>
+            <p class="queue-empty__title">La lista está vacía</p>
+            <p class="queue-empty__desc">Si el baño está ocupado, puedes ser la primera persona en la fila.</p>
+          </div>
+        </div>
+
+        <p class="queue-note" id="queue-note">
+          <svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg>
+          <span id="queue-note-text"></span>
+        </p>
+      </section>
+
+      <section class="card info-card" aria-labelledby="info-title">
+        <header class="card-head">
+          <div>
+            <p class="eyebrow eyebrow--warm">Cómo funciona</p>
+            <h2 id="info-title">Turnos claros, sin prisas</h2>
+          </div>
+        </header>
+
+        <ol class="steps">
+          <li class="step">
+            <span class="step-num" aria-hidden="true">1</span>
+            <div>
+              <h3>Ocupa el baño</h3>
+              <p>Cuando esté libre, pulsa «Ocupar el baño». El temporizador arranca al instante.</p>
+            </div>
+          </li>
+          <li class="step">
+            <span class="step-num" aria-hidden="true">2</span>
+            <div>
+              <h3>Haz fila</h3>
+              <p>Si está ocupado, únete a la lista. Te avisamos cuando seas la siguiente persona.</p>
+            </div>
+          </li>
+          <li class="step">
+            <span class="step-num" aria-hidden="true">3</span>
+            <div>
+              <h3>Sal y pasa el turno</h3>
+              <p>Pulsa «Salir del baño» al terminar. Se detienen las alarmas y pasa la siguiente persona.</p>
+            </div>
+          </li>
+        </ol>
+
+        <div class="info-tip">
+          <svg class="icon" aria-hidden="true"><use href="#i-volume"></use></svg>
+          <p>Los avisos suenan en el dispositivo de quien está en el baño y cuando te toca el turno. Mantén la pestaña abierta.</p>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <p>Baño Libre · Hecho para tu red local, sin cuentas ni nubes.</p>
+  </footer>
+
+  <!-- Anuncios para lectores de pantalla (el temporizador no se anuncia cada segundo) -->
+  <div class="sr-only" id="sr-announcer" aria-live="polite"></div>
+  <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+
+  <dialog class="modal" id="name-dialog" aria-labelledby="name-dialog-title">
+    <form class="modal-card" id="name-form" novalidate>
+      <div class="modal-icon" aria-hidden="true">
+        <svg class="icon"><use href="#i-toilet"></use></svg>
+      </div>
+      <p class="modal-eyebrow" id="name-dialog-eyebrow">Antes de empezar</p>
+      <h2 id="name-dialog-title">¿Cómo te llamas?</h2>
+      <p class="modal-desc" id="name-dialog-desc">Lo mostraremos en la lista de espera para que todos sepan a quién le toca.</p>
+
+      <label class="field-label" for="name-input">Tu nombre</label>
+      <input class="text-input" id="name-input" name="name" type="text" maxlength="30" autocomplete="given-name" placeholder="Ej.: Ana, Luis, Sofía…" required>
+      <p class="field-error" id="name-error" role="alert" hidden></p>
+
+      <div class="modal-actions">
+        <button class="btn btn-secondary" id="name-cancel" type="button" hidden>Cancelar</button>
+        <button class="btn btn-primary" id="name-submit" type="submit">
+          <span id="name-submit-label">Continuar</span>
+          <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg>
+        </button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="modal" id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-desc">
+    <form class="modal-card" id="confirm-form" novalidate>
+      <div class="modal-icon modal-icon--warn" aria-hidden="true">
+        <svg class="icon"><use href="#i-alert"></use></svg>
+      </div>
+      <h2 id="confirm-title">¿Seguro?</h2>
+      <p class="modal-desc" id="confirm-desc"></p>
+      <div class="modal-actions">
+        <button class="btn btn-secondary" id="confirm-cancel" type="button">Cancelar</button>
+        <button class="btn btn-primary" id="confirm-ok" type="submit">Confirmar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <noscript>
+    <div class="noscript">Baño Libre necesita JavaScript para funcionar. Actívalo en tu navegador y vuelve a cargar la página.</div>
+  </noscript>
+</body>
+</html>

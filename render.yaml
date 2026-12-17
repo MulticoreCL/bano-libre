@@ -1,0 +1,18 @@
+# Blueprint de Render para desplegar Baño Libre desde GitHub.
+# En Render: New → Blueprint → elige tu repositorio → Apply.
+#
+# Nota: el plan gratuito de Render no incluye disco persistente. El estado
+# (ocupante y cola) vive en data/state.json y se reinicia si el servicio se
+# reinicia o se redespliega. Para conservarlo, añade un disco persistente
+# (plan de pago) montado en /var/data y define DATA_FILE=/var/data/state.json.
+services:
+  - type: web
+    name: bano-libre
+    runtime: node
+    plan: free
+    buildCommand: npm install --omit=dev --no-audit --no-fund
+    startCommand: node server.js
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"

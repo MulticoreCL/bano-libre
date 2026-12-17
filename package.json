@@ -1,0 +1,16 @@
+{
+  "name": "bano-libre",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Lista de espera para el baño en red local, con turnos en tiempo real y alarmas por tiempo de uso.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}

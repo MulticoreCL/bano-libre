@@ -1,0 +1,1802 @@
+'use strict';
+
+/* ==========================================================================
+   Baño Libre · cliente
+   - Sincronización en tiempo real con el servidor mediante SSE.
+   - Turnos: ocupar, hacer fila, salir, liberar y saltar turnos ausentes.
+   - Avisos: pitido de 5 s a los 10 min, dos pitidos de 5 s a los 20 min y
+     alarma continua a partir de los 21 min hasta marcar salida.
+   ========================================================================== */
+
+(() => {
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const THRESHOLDS = Object.freeze({
+    warn1: 10 * 60 * 1000,
+    warn2: 20 * 60 * 1000,
+    overdue: 21 * 60 * 1000,
+  });
+  const STORAGE_KEYS = Object.freeze({
+    clientId: 'banoLibre.clientId',
+    name: 'banoLibre.name',
+  });
+  const MAX_NAME_LENGTH = 30;
+  const CLIENT_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
+  const REFRESH_META_MS = 30_000;
+
+  const memoryStorage = Object.create(null);
+  const storage = {
+    get(key) {
+      try {
+        return window.localStorage.getItem(key);
+      } catch {
+        return key in memoryStorage ? memoryStorage[key] : null;
+      }
+    },
+    set(key, value) {
+      try {
+        window.localStorage.setItem(key, value);
+      } catch {
+        memoryStorage[key] = value;
+      }
+    },
+  };
+
+  // ------------------------------------------------------------- utilidades
+
+  function makeClientId() {
+    const bytes = new Uint8Array(16);
+    try {
+      window.crypto.getRandomValues(bytes);
+    } catch {
+      for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    return `c-${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+  }
+
+  function normalizeName(value) {
+    return String(value == null ? '' : value)
+      .replace(/[\u0000-\u001f\u007f]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function initialsOf(name) {
+    const words = normalizeName(name).split(' ').filter(Boolean);
+    if (words.length === 0) return '?';
+    return words
+      .slice(0, 2)
+      .map((word) => Array.from(word)[0] || '')
+      .join('')
+      .toUpperCase();
+  }
+
+  function hashHue(text) {
+    let hash = 0;
+    for (let i = 0; i < text.length; i += 1) hash = (hash * 31 + text.charCodeAt(i)) >>> 0;
+    return hash % 360;
+  }
+
+  function formatClock(ms) {
+    const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+    const seconds = totalSeconds % 60;
+    const totalMinutes = Math.floor(totalSeconds / 60);
+    const minutes = totalMinutes % 60;
+    const hours = Math.floor(totalMinutes / 60);
+    if (hours > 0) {
+      return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+    }
+    return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  }
+
+  function formatElapsedForSpeech(ms) {
+    const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return `${minutes} minutos y ${seconds} segundos`;
+  }
+
+  function formatWait(ms) {
+    const totalMinutes = Math.max(0, Math.floor(ms / 60_000));
+    if (totalMinutes < 1) return 'hace un momento';
+    if (totalMinutes < 60) return `hace ${totalMinutes} min`;
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    return minutes > 0 ? `hace ${hours} h ${minutes} min` : `hace ${hours} h`;
+  }
+
+  function thresholdLevel(elapsedMs) {
+    if (elapsedMs >= THRESHOLDS.overdue) return 21;
+    if (elapsedMs >= THRESHOLDS.warn2) return 20;
+    if (elapsedMs >= THRESHOLDS.warn1) return 10;
+    return 0;
+  }
+
+  function svgIcon(name, className = 'icon') {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('class', className);
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    const use = document.createElementNS(SVG_NS, 'use');
+    use.setAttribute('href', `#${name}`);
+    svg.append(use);
+    return svg;
+  }
+
+  function plural(count, singular, pluralForm) {
+    return `${count} ${count === 1 ? singular : pluralForm}`;
+  }
+
+  // ------------------------------------------------------------- identidad
+
+  let clientId = storage.get(STORAGE_KEYS.clientId);
+  if (!clientId || !CLIENT_ID_PATTERN.test(clientId)) {
+    clientId = makeClientId();
+    storage.set(STORAGE_KEYS.clientId, clientId);
+  }
+
+  let myName = normalizeName(storage.get(STORAGE_KEYS.name) || '');
+  if (Array.from(myName).length > MAX_NAME_LENGTH) myName = '';
+
+  // ------------------------------------------------------------- estado local
+
+  let state = null; // último estado recibido del servidor
+  let serverOffset = 0; // serverNow - Date.now()
+  let stateReceivedOnce = false;
+  let actionPending = null;
+  let wasMyTurn = false;
+  let turnToastEl = null;
+  let alarmTurn = null; // { key, fired: Set<number> }
+  const alarmToasts = new Set();
+  let audioUnlocked = false;
+  let lastRenderAt = 0;
+  let eventSource = null;
+  let els = null;
+  let thresholdCards = [];
+  let nameDialogRequired = true;
+  let confirmResolver = null;
+
+  const toastTimers = new WeakMap();
+
+  // ------------------------------------------------------------- sonido
+
+  class SoundEngine {
+    constructor() {
+      this.ctx = null;
+      this.output = null;
+      this.alarmVoices = new Set();
+      this.chimeVoices = new Set();
+      this.sirenTimer = null;
+      this.sirenNextTime = null;
+      this.sirenStep = 0;
+      this.longAlarmActive = false;
+    }
+
+    ensureContext() {
+      if (this.ctx) return this.ctx;
+      const AudioCtor = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtor) return null;
+      try {
+        this.ctx = new AudioCtor();
+        this.output = this.ctx.createGain();
+        this.output.gain.value = 0.85;
+        this.output.connect(this.ctx.destination);
+      } catch {
+        this.ctx = null;
+        this.output = null;
+        return null;
+      }
+      return this.ctx;
+    }
+
+    async unlock() {
+      const ctx = this.ensureContext();
+      if (!ctx) return false;
+      try {
+        if (ctx.state !== 'running') await ctx.resume();
+      } catch {
+        /* el navegador puede requerir un gesto del usuario */
+      }
+      return ctx.state === 'running';
+    }
+
+    resumeIfNeeded() {
+      const ctx = this.ctx;
+      if (ctx && ctx.state === 'suspended') {
+        try {
+          const result = ctx.resume();
+          if (result && typeof result.catch === 'function') result.catch(() => {});
+        } catch {
+          /* ignorar */
+        }
+      }
+    }
+
+    createVoice(collection, options) {
+      const ctx = this.ensureContext();
+      if (!ctx || !this.output) return null;
+
+      const {
+        freq,
+        startAt = null,
+        duration,
+        gain = 0.2,
+        type = 'sine',
+        attack = 0.02,
+        release = 0.06,
+      } = options;
+
+      const start = Math.max(ctx.currentTime, startAt == null ? ctx.currentTime : startAt);
+      const safeAttack = Math.min(attack, duration * 0.3);
+      const safeRelease = Math.min(release, duration * 0.3);
+      const sustainUntil = Math.max(start + safeAttack + 0.005, start + duration - safeRelease);
+
+      const osc = ctx.createOscillator();
+      const env = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, start);
+
+      const peak = Math.max(0.0003, gain);
+      env.gain.setValueAtTime(0.0001, start);
+      env.gain.exponentialRampToValueAtTime(peak, start + safeAttack);
+      env.gain.setValueAtTime(peak, sustainUntil);
+      env.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+
+      osc.connect(env);
+      env.connect(this.output);
+
+      const voice = { osc, env, collection };
+      collection.add(voice);
+
+      osc.onended = () => {
+        collection.delete(voice);
+        try {
+          osc.disconnect();
+          env.disconnect();
+        } catch {
+          /* ignorar */
+        }
+      };
+
+      try {
+        osc.start(start);
+        osc.stop(start + duration + 0.05);
+      } catch {
+        collection.delete(voice);
+        return null;
+      }
+      return voice;
+    }
+
+    stopVoices(collection) {
+      for (const voice of [...collection]) {
+        collection.delete(voice);
+        try {
+          voice.osc.onended = null;
+        } catch {
+          /* ignorar */
+        }
+        try {
+          voice.osc.stop();
+        } catch {
+          /* ya estaba detenido */
+        }
+        try {
+          voice.osc.disconnect();
+          voice.env.disconnect();
+        } catch {
+          /* ignorar */
+        }
+      }
+    }
+
+    /** Un pitido (count = 1) o dos pitidos (count = 2) de 5 segundos cada uno. */
+    playBeeps(count) {
+      if (this.longAlarmActive) return;
+      const ctx = this.ensureContext();
+      if (!ctx) return;
+      this.resumeIfNeeded();
+      this.stopVoices(this.alarmVoices);
+
+      const beepSeconds = 5;
+      const gapSeconds = 0.7;
+      const baseFreq = count === 1 ? 880 : 987.77;
+      const startBase = ctx.currentTime + 0.06;
+
+      for (let i = 0; i < count; i += 1) {
+        const startAt = startBase + i * (beepSeconds + gapSeconds);
+        this.createVoice(this.alarmVoices, {
+          freq: baseFreq,
+          startAt,
+          duration: beepSeconds,
+          gain: 0.23,
+          type: 'sine',
+          attack: 0.02,
+          release: 0.08,
+        });
+        this.createVoice(this.alarmVoices, {
+          freq: baseFreq / 2,
+          startAt,
+          duration: beepSeconds,
+          gain: 0.06,
+          type: 'sine',
+          attack: 0.02,
+          release: 0.08,
+        });
+      }
+    }
+
+    /**
+     * Alarma larga: tonos alternos urgentes programados por lotes contra el
+     * reloj de audio (no depende de que el temporizador de JS corra fino).
+     * Solo se detiene con stopAlarm(), que se llama al marcar salida.
+     */
+    startLongAlarm() {
+      const ctx = this.ensureContext();
+      if (!ctx) return;
+      this.resumeIfNeeded();
+      this.stopAlarm();
+
+      this.longAlarmActive = true;
+      this.sirenStep = 0;
+      this.sirenNextTime = ctx.currentTime + 0.05;
+      this.scheduleSirenBatch();
+
+      this.sirenTimer = window.setInterval(() => this.scheduleSirenBatch(), 1200);
+    }
+
+    scheduleSirenBatch() {
+      if (!this.longAlarmActive) return;
+      const ctx = this.ensureContext();
+      if (!ctx) return;
+
+      if (this.sirenNextTime == null || this.sirenNextTime < ctx.currentTime) {
+        this.sirenNextTime = ctx.currentTime + 0.05;
+      }
+
+      const horizon = ctx.currentTime + 3.2;
+      while (this.sirenNextTime < horizon) {
+        const high = this.sirenStep % 2 === 0;
+        const baseFreq = high ? 1046.5 : 784; // C6 / G5
+        const startAt = this.sirenNextTime;
+
+        this.createVoice(this.alarmVoices, {
+          freq: baseFreq,
+          startAt,
+          duration: 0.42,
+          gain: 0.24,
+          type: 'sine',
+          attack: 0.02,
+          release: 0.07,
+        });
+        this.createVoice(this.alarmVoices, {
+          freq: baseFreq / 2,
+          startAt,
+          duration: 0.42,
+          gain: 0.055,
+          type: 'sine',
+          attack: 0.02,
+          release: 0.07,
+        });
+
+        this.sirenNextTime += 0.56;
+        this.sirenStep += 1;
+      }
+    }
+
+    stopAlarm() {
+      this.longAlarmActive = false;
+      if (this.sirenTimer != null) {
+        window.clearInterval(this.sirenTimer);
+        this.sirenTimer = null;
+      }
+      this.sirenNextTime = null;
+      this.sirenStep = 0;
+      this.stopVoices(this.alarmVoices);
+    }
+
+    /** Campanilla alegre para avisar de que llegó el turno. */
+    playTurnChime() {
+      const ctx = this.ensureContext();
+      if (!ctx) return;
+      this.resumeIfNeeded();
+      this.stopVoices(this.chimeVoices);
+
+      const notes = [659.25, 830.61, 987.77, 1318.51]; // E5 · G#5 · B5 · E6
+      const base = ctx.currentTime + 0.06;
+
+      for (const roundOffset of [0, 1.05]) {
+        notes.forEach((freq, index) => {
+          const startAt = base + roundOffset + index * 0.15;
+          const isLast = index === notes.length - 1;
+          this.createVoice(this.chimeVoices, {
+            freq,
+            startAt,
+            duration: isLast ? 0.85 : 0.42,
+            gain: 0.16,
+            type: 'sine',
+            attack: 0.012,
+            release: 0.12,
+          });
+          this.createVoice(this.chimeVoices, {
+            freq: freq * 2,
+            startAt,
+            duration: 0.32,
+            gain: 0.032,
+            type: 'sine',
+            attack: 0.012,
+            release: 0.1,
+          });
+        });
+      }
+    }
+
+    stopChime() {
+      this.stopVoices(this.chimeVoices);
+    }
+  }
+
+  const sounds = new SoundEngine();
+
+  // ------------------------------------------------------------- notificaciones
+
+  function notificationsSupported() {
+    return 'Notification' in window && Boolean(window.isSecureContext);
+  }
+
+  function currentNotificationPermission() {
+    if (!notificationsSupported()) return 'unsupported';
+    try {
+      return Notification.permission;
+    } catch {
+      return 'unsupported';
+    }
+  }
+
+  function showBrowserNotification(title, body, tag) {
+    if (currentNotificationPermission() !== 'granted') return;
+    try {
+      const notification = new Notification(title, { body, tag, icon: '/icon.svg' });
+      notification.onclick = () => {
+        try {
+          window.focus();
+          notification.close();
+        } catch {
+          /* ignorar */
+        }
+      };
+    } catch {
+      /* algunos móviles exigen Service Worker; el aviso en página y el sonido siguen funcionando */
+    }
+  }
+
+  function updateAlertsUI() {
+    if (!els) return;
+    const perm = currentNotificationPermission();
+    let mode = 'idle';
+    let label = 'Activar avisos';
+    let title = 'Activar sonido y notificaciones';
+    let icon = 'i-bell';
+
+    if (audioUnlocked && perm === 'granted') {
+      mode = 'on';
+      label = 'Avisos activados';
+      title = 'Sonido y notificaciones del navegador activados';
+      icon = 'i-bell-ring';
+    } else if (audioUnlocked && perm === 'default') {
+      label = 'Activar avisos';
+      title = 'El sonido ya está listo. Toca para permitir notificaciones del navegador.';
+    } else if (audioUnlocked) {
+      mode = 'sound';
+      label = 'Sonido activado';
+      icon = 'i-volume';
+      title =
+        perm === 'denied'
+          ? 'Las notificaciones están bloqueadas en este navegador; el sonido sí funciona.'
+          : 'Las notificaciones del navegador necesitan HTTPS o localhost; el sonido sí funciona.';
+    } else if (perm === 'granted') {
+      label = 'Activar sonido';
+      title = 'Toca para habilitar el sonido de los avisos';
+      icon = 'i-volume';
+    }
+
+    els.alertsBtn.dataset.state = mode;
+    els.alertsLabel.textContent = label;
+    els.alertsBtn.title = title;
+    els.alertsIconUse.setAttribute('href', `#${icon}`);
+  }
+
+  async function handleAlertsClick() {
+    let permissionPromise = null;
+    if (notificationsSupported()) {
+      try {
+        if (Notification.permission === 'default') permissionPromise = Notification.requestPermission();
+        if (permissionPromise && typeof permissionPromise.catch === 'function') {
+          permissionPromise.catch(() => {});
+        }
+      } catch {
+        permissionPromise = null;
+      }
+    }
+
+    const ok = await sounds.unlock();
+    if (ok) audioUnlocked = true;
+    updateAlertsUI();
+    refreshHintOnly();
+
+    if (!ok) {
+      showToast('error', 'No se pudo activar el sonido', 'Este navegador no permite reproducir audio.');
+      return;
+    }
+
+    if (permissionPromise) {
+      try {
+        await permissionPromise;
+      } catch {
+        /* permiso denegado o no disponible */
+      }
+      updateAlertsUI();
+    }
+
+    const perm = currentNotificationPermission();
+    if (perm === 'granted') {
+      showToast('success', 'Avisos activados', 'El sonido está listo y las notificaciones del navegador están permitidas.');
+    } else if (perm === 'denied') {
+      showToast('success', 'Sonido activado', 'Las notificaciones están bloqueadas en este navegador; los avisos sonarán mientras la pestaña esté abierta.');
+    } else {
+      showToast('success', 'Sonido activado', 'Las notificaciones del navegador necesitan HTTPS o localhost; el sonido ya está listo.');
+    }
+  }
+
+  /** Desbloquea el audio con el primer gesto (política de autoplay de los navegadores). */
+  async function armAudio() {
+    if (audioUnlocked) return;
+    const ok = await sounds.unlock();
+    if (!ok) return;
+    audioUnlocked = true;
+    updateAlertsUI();
+    refreshHintOnly();
+  }
+
+  // ------------------------------------------------------------- toasts
+
+  function removeToast(el, immediate = false) {
+    if (!el) return;
+    const timer = toastTimers.get(el);
+    if (timer) {
+      window.clearTimeout(timer);
+      toastTimers.delete(el);
+    }
+    if (immediate) {
+      el.remove();
+      return;
+    }
+    if (el.classList.contains('is-leaving')) return;
+    el.classList.add('is-leaving');
+    window.setTimeout(() => el.remove(), 220);
+  }
+
+  /** Deja como máximo un aviso normal a la vez; el de turno es independiente. */
+  function clearRegularToasts() {
+    for (const toast of [...els.toastStack.querySelectorAll('.toast:not(.toast--turn)')]) {
+      removeToast(toast, true);
+    }
+  }
+
+  function addToast({
+    type = 'info',
+    title,
+    text,
+    icon = 'i-info',
+    duration = 4500,
+    sticky = false,
+    action = null,
+    role = null,
+    onDismiss = null,
+  }) {
+    // El aviso más reciente sustituye a los anteriores para no tapar la interfaz,
+    // sobre todo en pantallas de móvil. El toast de turno se gestiona aparte.
+    if (type !== 'turn') clearRegularToasts();
+
+    const el = document.createElement('div');
+    el.className = `toast toast--${type}`;
+    el.setAttribute('role', role || (type === 'error' ? 'alert' : 'status'));
+
+    const iconWrap = document.createElement('span');
+    iconWrap.className = 'toast__icon';
+    iconWrap.setAttribute('aria-hidden', 'true');
+    iconWrap.append(svgIcon(icon));
+
+    const body = document.createElement('div');
+    body.className = 'toast__body';
+
+    const titleEl = document.createElement('span');
+    titleEl.className = 'toast__title';
+    titleEl.textContent = title;
+
+    const textEl = document.createElement('span');
+    textEl.className = 'toast__text';
+    textEl.textContent = text;
+
+    body.append(titleEl, textEl);
+
+    if (action) {
+      const row = document.createElement('div');
+      row.className = 'toast__actions';
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'toast__cta';
+      if (action.icon) button.append(svgIcon(action.icon));
+      const label = document.createElement('span');
+      label.textContent = action.label;
+      button.append(label);
+      button.addEventListener('click', () => {
+        removeToast(el, true);
+        if (typeof onDismiss === 'function') onDismiss();
+        if (typeof action.onClick === 'function') action.onClick();
+      });
+      row.append(button);
+      body.append(row);
+    }
+
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'toast__close';
+    close.setAttribute('aria-label', 'Cerrar aviso');
+    close.append(svgIcon('i-x'));
+    close.addEventListener('click', () => {
+      removeToast(el);
+      if (typeof onDismiss === 'function') onDismiss();
+    });
+
+    el.append(iconWrap, body, close);
+    els.toastStack.append(el);
+
+    if (!sticky) {
+      const timer = window.setTimeout(() => {
+        removeToast(el);
+        if (typeof onDismiss === 'function') onDismiss();
+      }, duration);
+      toastTimers.set(el, timer);
+    }
+
+    return el;
+  }
+
+  function showToast(type, title, text, options = {}) {
+    const icons = { error: 'i-alert', success: 'i-check', info: 'i-info', turn: 'i-bell-ring' };
+    return addToast({
+      type,
+      title,
+      text,
+      icon: options.icon || icons[type] || 'i-info',
+      ...options,
+    });
+  }
+
+  function showTurnToast() {
+    hideTurnToast();
+    clearRegularToasts();
+    let el = null;
+    const dismiss = () => {
+      if (turnToastEl === el) turnToastEl = null;
+    };
+    el = addToast({
+      type: 'turn',
+      title: '¡Es tu turno!',
+      text: `${myName ? `${myName}, el` : 'El'} baño está libre. Entra ahora para no hacer esperar a los demás.`,
+      icon: 'i-bell-ring',
+      sticky: true,
+      role: 'alert',
+      action: {
+        label: 'Entrar ahora',
+        icon: 'i-login',
+        onClick: () => {
+          void runAction('occupy');
+        },
+      },
+      onDismiss: dismiss,
+    });
+    turnToastEl = el;
+  }
+
+  function hideTurnToast() {
+    if (!turnToastEl) return;
+    const el = turnToastEl;
+    turnToastEl = null;
+    removeToast(el, true);
+  }
+
+  function announce(message) {
+    if (!els || !message) return;
+    els.announcer.textContent = '';
+    window.setTimeout(() => {
+      els.announcer.textContent = message;
+    }, 40);
+  }
+
+  // ------------------------------------------------------------- estado derivado
+
+  function serverNow() {
+    return Date.now() + serverOffset;
+  }
+
+  function getView() {
+    const queue = state ? state.queue : [];
+    const occupant = state && state.bathroom.occupied ? state.bathroom.occupant : null;
+    const myIndex = queue.findIndex((person) => person.id === clientId);
+    const iAmQueued = myIndex >= 0;
+    const iAmOccupant = Boolean(occupant && occupant.id === clientId);
+    const head = queue.length > 0 ? queue[0] : null;
+    const iAmHead = Boolean(head && head.id === clientId);
+    const myTurn = Boolean(state && !occupant && iAmHead);
+    const elapsed = occupant ? Math.max(0, serverNow() - occupant.startedAt) : 0;
+    const level = occupant ? thresholdLevel(elapsed) : 0;
+    return { queue, occupant, myIndex, iAmQueued, iAmOccupant, head, iAmHead, myTurn, elapsed, level };
+  }
+
+  function renderedLevel() {
+    if (!els || els.heroCard.dataset.theme !== 'busy') return 0;
+    return Number(els.heroCard.dataset.level) || 0;
+  }
+
+  function computeHint(v) {
+    if (!myName) return 'Escribe tu nombre para participar.';
+
+    if (v.occupant) {
+      if (v.iAmOccupant) {
+        if (v.level >= 21) return 'Marca «Salir del baño» para detener la alarma y avisar a la siguiente persona.';
+        return 'Al terminar, pulsa «Salir del baño». Se detendrán los avisos y pasará la siguiente persona.';
+      }
+
+      if (v.level >= 21) {
+        return 'El baño lleva más de 21 minutos ocupado. Si la persona ya salió, pulsa «El baño ya está libre» para pasar al siguiente turno.';
+      }
+
+      if (v.iAmQueued) {
+        const base =
+          v.myIndex === 0
+            ? 'Eres la siguiente persona de la lista. Te avisaremos en cuanto el baño quede libre.'
+            : `Estás en la posición ${v.myIndex + 1} de la lista. Te avisamos cuando seas la siguiente persona.`;
+        return audioUnlocked
+          ? `${base} Mantén esta pestaña abierta.`
+          : `${base} Toca «Activar avisos» arriba para que suene el aviso.`;
+      }
+
+      return 'Únete a la lista y te avisamos en cuanto el baño quede libre y seas el siguiente turno.';
+    }
+
+    // El baño está libre.
+    if (v.queue.length === 0) {
+      return 'Márcalo antes de entrar para que nadie más lo ocupe. Al salir, avisamos a la siguiente persona.';
+    }
+    if (v.iAmHead) {
+      return 'El baño está libre y es tu turno. Entra y pulsa «Salir del baño» al terminar.';
+    }
+    if (v.iAmQueued) {
+      return `El baño está libre. ${v.head.name} tiene el siguiente turno y tú estás en la posición ${v.myIndex + 1} de la lista.`;
+    }
+    return `El baño está libre, pero ${v.head.name} tiene el siguiente turno. Puedes apartar tu lugar detrás.`;
+  }
+
+  function computeActions(v) {
+    if (!myName) return [];
+    const actions = [];
+
+    if (v.occupant) {
+      if (v.iAmOccupant) {
+        actions.push({ action: 'exit', label: 'Salir del baño', variant: 'primary', icon: 'i-logout' });
+      } else if (v.iAmQueued) {
+        actions.push({ action: 'leave', label: 'Salir de la lista', variant: 'secondary', icon: 'i-x' });
+      } else {
+        actions.push({ action: 'join', label: 'Unirme a la lista', variant: 'primary', icon: 'i-users' });
+      }
+
+      if (!v.iAmOccupant) {
+        actions.push({ action: 'force-exit', label: 'El baño ya está libre', variant: 'ghost', icon: null });
+      }
+      return actions;
+    }
+
+    if (v.queue.length === 0) {
+      actions.push({ action: 'occupy', label: 'Ocupar el baño', variant: 'primary', icon: 'i-login' });
+      return actions;
+    }
+
+    if (v.iAmHead) {
+      actions.push({ action: 'occupy', label: 'Entrar al baño', variant: 'primary', icon: 'i-login' });
+      actions.push({ action: 'leave', label: 'Dejar mi turno', variant: 'secondary', icon: 'i-x' });
+      return actions;
+    }
+
+    if (v.iAmQueued) {
+      actions.push({ action: 'leave', label: 'Salir de la lista', variant: 'secondary', icon: 'i-x' });
+    } else {
+      actions.push({ action: 'join', label: 'Unirme a la lista', variant: 'primary', icon: 'i-users' });
+    }
+    actions.push({
+      action: 'skip-head',
+      label: `Saltar el turno de ${v.head.name}`,
+      variant: 'ghost',
+      icon: null,
+    });
+    return actions;
+  }
+
+  // ------------------------------------------------------------- render
+
+  function updateProfileUI() {
+    if (!els) return;
+    els.profileName.textContent = myName || 'Tú';
+    els.profileAvatar.textContent = initialsOf(myName);
+    const hue = hashHue(myName || 'bano-libre');
+    els.profileAvatar.style.background = `hsl(${hue} 72% 90%)`;
+    els.profileAvatar.style.color = `hsl(${hue} 62% 28%)`;
+    els.profileBtn.title = myName ? `Cambiar mi nombre (${myName})` : 'Escribir mi nombre';
+    els.profileBtn.setAttribute('aria-label', myName ? `Cambiar mi nombre: ${myName}` : 'Escribir mi nombre');
+  }
+
+  function renderActions(actions) {
+    els.heroActions.replaceChildren();
+    for (const item of actions) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = `btn-hero btn-hero--${item.variant}`;
+      button.dataset.action = item.action;
+      button.disabled = Boolean(actionPending);
+      if (actionPending === item.action) {
+        button.classList.add('is-pending');
+        button.setAttribute('aria-busy', 'true');
+      }
+      if (item.icon) button.append(svgIcon(item.icon));
+      const label = document.createElement('span');
+      label.textContent = item.label;
+      button.append(label);
+      els.heroActions.append(button);
+    }
+  }
+
+  function renderThresholds(v) {
+    const level = v.occupant ? v.level : 0;
+    for (const card of thresholdCards) {
+      const cardLevel = Number(card.dataset.level);
+      const active = level > 0 && cardLevel === level;
+      const passed = level > 0 && cardLevel < level;
+      card.classList.toggle('is-active', active);
+      card.classList.toggle('is-passed', passed);
+
+      const stateLabel = card.querySelector('[data-state-label]');
+      if (!stateLabel) continue;
+      if (active) stateLabel.textContent = cardLevel === 21 ? 'Alarma activa' : 'Activado';
+      else if (passed) stateLabel.textContent = 'Superado';
+      else stateLabel.textContent = 'En espera';
+    }
+  }
+
+  function renderQueue(v) {
+    els.queueCount.textContent = String(v.queue.length);
+    els.queueEmpty.hidden = v.queue.length > 0;
+    els.queueList.replaceChildren();
+
+    const now = serverNow();
+    v.queue.forEach((person, index) => {
+      const li = document.createElement('li');
+      li.className = `queue-item${person.id === clientId ? ' is-me' : ''}`;
+
+      const pos = document.createElement('span');
+      pos.className = 'queue-item__pos';
+      pos.textContent = String(index + 1);
+      pos.setAttribute('aria-label', `Posición ${index + 1}`);
+
+      const info = document.createElement('div');
+      info.className = 'queue-item__info';
+
+      const nameRow = document.createElement('div');
+      nameRow.className = 'queue-item__name';
+      const name = document.createElement('span');
+      name.textContent = person.name;
+      nameRow.append(name);
+      if (person.id === clientId) {
+        const you = document.createElement('span');
+        you.className = 'you-pill';
+        you.textContent = 'Tú';
+        nameRow.append(you);
+      }
+
+      const meta = document.createElement('div');
+      meta.className = 'queue-item__meta';
+      meta.textContent = `En lista ${formatWait(now - person.joinedAt)}`;
+
+      info.append(nameRow, meta);
+      li.append(pos, info);
+
+      if (index === 0) {
+        const tag = document.createElement('span');
+        if (v.occupant) {
+          tag.className = 'queue-item__tag queue-item__tag--next';
+          tag.textContent = 'Siguiente';
+        } else {
+          tag.className = 'queue-item__tag queue-item__tag--turn';
+          tag.textContent = 'Su turno';
+        }
+        li.append(tag);
+      }
+
+      els.queueList.append(li);
+    });
+
+    let note = '';
+    if (!myName) {
+      note = 'Escribe tu nombre para unirte a la lista.';
+    } else if (v.queue.length === 0) {
+      note = v.occupant
+        ? 'La lista está vacía. Si quieres esperar, pulsa «Unirme a la lista».'
+        : 'El baño está libre y no hay nadie esperando.';
+    } else if (v.occupant) {
+      note = `Avisaremos a ${v.head.name} en cuanto el baño quede libre. Si estás en la lista, mantén tu pestaña abierta.`;
+    } else {
+      note = `${v.head.name} tiene el siguiente turno. El baño ya está libre.`;
+    }
+
+    els.queueNote.hidden = !note;
+    els.queueNoteText.textContent = note;
+  }
+
+  function updateDocumentTitle(v) {
+    let title;
+    if (v.myTurn) title = '¡Es tu turno! · Baño Libre';
+    else if (v.occupant) {
+      title = v.iAmOccupant
+        ? `${formatClock(v.elapsed)} · Tu baño · Baño Libre`
+        : 'Baño ocupado · Baño Libre';
+    } else {
+      title = v.queue.length > 0 ? 'Baño disponible · Hay fila · Baño Libre' : 'Baño disponible · Baño Libre';
+    }
+    if (document.title !== title) document.title = title;
+  }
+
+  function updateTimerDom(v) {
+    if (!v.occupant) return;
+    els.timerValue.textContent = formatClock(v.elapsed);
+    const aria = formatElapsedForSpeech(v.elapsed);
+    if (els.timerValue.getAttribute('aria-label') !== aria) {
+      els.timerValue.setAttribute('aria-label', aria);
+    }
+    els.timerFill.style.width = `${Math.min(100, (v.elapsed / THRESHOLDS.overdue) * 100)}%`;
+  }
+
+  function render() {
+    if (!state || !els) return;
+    const v = getView();
+
+    // ---------------------------------------------------------- héroe
+    let theme = 'free';
+    let chipText = 'Disponible';
+    let eyebrow = 'Estado del baño';
+    let title = 'Baño disponible';
+    let desc = '';
+
+    if (v.myTurn) {
+      theme = 'turn';
+      chipText = 'Tu turno';
+      eyebrow = 'Es tu momento';
+      title = '¡Es tu turno!';
+      desc = 'El baño está libre. Entra ahora y márcalo como ocupado para que la lista siga avanzando.';
+    } else if (!v.occupant) {
+      theme = 'free';
+      chipText = 'Disponible';
+      title = 'Baño disponible';
+      if (v.queue.length === 0) {
+        desc = 'Nadie lo está usando ahora mismo. Si vas a entrar, márcalo para que los demás lo sepan.';
+      } else if (v.iAmQueued) {
+        desc = `El baño está libre. ${v.head.name} tiene el siguiente turno y tú estás en la posición ${v.myIndex + 1} de la lista.`;
+      } else {
+        desc = `El baño está libre. ${v.head.name} es la siguiente persona de la lista.`;
+      }
+    } else {
+      theme = 'busy';
+      if (v.iAmOccupant) {
+        chipText = 'Ocupado · Tú';
+        if (v.level >= 21) {
+          eyebrow = 'Alarma activa';
+          title = '¡21 minutos! Sal del baño';
+          desc = 'Marca tu salida para detener la alarma y avisar a la siguiente persona.';
+        } else if (v.level >= 20) {
+          eyebrow = 'Casi se acaba el tiempo';
+          title = 'Llevas 20 minutos';
+          desc = 'A los 21 minutos comenzará la alarma continua. Si ya terminaste, pulsa «Salir del baño».';
+        } else if (v.level >= 10) {
+          eyebrow = 'Primer aviso activado';
+          title = 'Llevas 10 minutos';
+          desc = 'El siguiente aviso sonará a los 20 minutos. Recuerda marcar tu salida al terminar.';
+        } else {
+          eyebrow = 'Tu turno en el baño';
+          title = 'Estás usando el baño';
+          desc = 'El temporizador está en marcha. Al terminar, pulsa «Salir del baño».';
+        }
+      } else {
+        chipText = 'Ocupado';
+        eyebrow = v.level >= 21 ? 'Tiempo excedido' : 'Estado del baño';
+        title = 'Baño ocupado';
+        let base = `${v.occupant.name} está usando el baño.`;
+        if (v.iAmQueued) {
+          base += ` Estás en la posición ${v.myIndex + 1} de la lista.`;
+        } else if (v.queue.length > 0) {
+          base += ` Hay ${plural(v.queue.length, 'persona esperando', 'personas esperando')}.`;
+        } else {
+          base += ' Únete a la lista y te avisamos cuando quede libre.';
+        }
+        desc = base;
+      }
+    }
+
+    els.heroCard.dataset.theme = theme;
+    els.heroCard.dataset.level = String(theme === 'busy' ? v.level : 0);
+    els.chipText.textContent = chipText;
+    els.eyebrow.textContent = eyebrow;
+    els.title.textContent = title;
+    els.desc.textContent = desc;
+
+    // Chip del ocupante
+    if (v.occupant) {
+      els.occupantChip.hidden = false;
+      els.occupantAvatar.textContent = initialsOf(v.occupant.name);
+      els.occupantName.textContent = v.iAmOccupant ? `${v.occupant.name} (tú)` : v.occupant.name;
+    } else {
+      els.occupantChip.hidden = true;
+    }
+
+    // Temporizador
+    els.heroTimer.hidden = !v.occupant;
+    if (v.occupant) {
+      els.timerLabel.textContent = v.iAmOccupant ? 'Tu tiempo en el baño' : 'Tiempo en el baño';
+      const chipLabels = { 0: '', 10: 'Aviso de 10 min', 20: 'Aviso de 20 min', 21: 'Tiempo excedido' };
+      els.timerChip.hidden = v.level === 0;
+      if (v.level > 0) els.timerChip.textContent = chipLabels[v.level];
+      updateTimerDom(v);
+    } else {
+      els.timerChip.hidden = true;
+      els.timerFill.style.width = '0%';
+    }
+
+    // Acciones y pista
+    renderActions(computeActions(v));
+    els.hint.textContent = computeHint(v);
+
+    // Umbrales y cola
+    renderThresholds(v);
+    renderQueue(v);
+
+    // Otros
+    updateDocumentTitle(v);
+    updateProfileUI();
+    updateAlertsUI();
+
+    lastRenderAt = Date.now();
+  }
+
+  function refreshHintOnly() {
+    if (!state || !els) return;
+    els.hint.textContent = computeHint(getView());
+  }
+
+  // ------------------------------------------------------------- avisos y alarmas
+
+  function clearAlarmToasts() {
+    for (const toast of alarmToasts) {
+      if (toast && toast.isConnected) removeToast(toast, true);
+    }
+    alarmToasts.clear();
+  }
+
+  function ensureAlarmTurn(occupant) {
+    const key = String(occupant.startedAt);
+    if (!alarmTurn || alarmTurn.key !== key) {
+      sounds.stopAlarm();
+      clearAlarmToasts();
+      alarmTurn = { key, fired: new Set() };
+    }
+    return alarmTurn;
+  }
+
+  /**
+   * Dispara un nivel de alarma una sola vez por turno.
+   * 10 -> un pitido de 5 s · 20 -> dos pitidos de 5 s · 21 -> alarma continua.
+   */
+  function triggerAlarm(level) {
+    if (!state || !state.bathroom.occupied) return;
+    const occupant = state.bathroom.occupant;
+    if (!occupant || occupant.id !== clientId) return;
+
+    const turn = ensureAlarmTurn(occupant);
+    if (turn.fired.has(level)) return;
+
+    for (const step of [10, 20, 21]) {
+      if (step <= level) turn.fired.add(step);
+    }
+
+    // El aviso del tramo anterior deja paso al nuevo.
+    clearAlarmToasts();
+
+    if (level === 21) {
+      sounds.startLongAlarm();
+      showBrowserNotification(
+        '21 minutos en el baño',
+        'La alarma continuará hasta que marques tu salida en Baño Libre.',
+        'bano-libre-alarma-21'
+      );
+      rememberAlarmToast(
+        showToast('error', '¡21 minutos! Marca tu salida', 'La alarma continuará sonando hasta que salgas del baño.', {
+          duration: 9000,
+        })
+      );
+    } else if (level === 20) {
+      sounds.playBeeps(2);
+      showBrowserNotification(
+        '20 minutos en el baño',
+        'Suenan dos pitidos de 5 segundos. A los 21 minutos sonará la alarma continua.',
+        'bano-libre-alarma-20'
+      );
+      rememberAlarmToast(
+        showToast('info', '20 minutos en el baño', 'Dos pitidos de 5 segundos. A los 21 minutos sonará la alarma continua.', {
+          duration: 8000,
+        })
+      );
+    } else if (level === 10) {
+      sounds.playBeeps(1);
+      showBrowserNotification(
+        '10 minutos en el baño',
+        'Suena un pitido de 5 segundos. El próximo aviso será a los 20 minutos.',
+        'bano-libre-alarma-10'
+      );
+      rememberAlarmToast(
+        showToast('info', '10 minutos en el baño', 'Un pitido de 5 segundos. El próximo aviso será a los 20 minutos.', {
+          duration: 7000,
+        })
+      );
+    }
+  }
+
+  /** Los avisos de tiempo se cierran solos al marcar salida (o al cambiar de turno). */
+  function rememberAlarmToast(toast) {
+    if (!toast) return;
+    toast.dataset.alarmToast = 'true';
+    alarmToasts.add(toast);
+  }
+
+  /**
+   * Comprueba el tiempo transcurrido y dispara lo que corresponda. Si la
+   * pestaña se abrió tarde, solo suena el aviso del tramo actual (no todos).
+   */
+  function evaluateAlarms() {
+    if (!state) return;
+    const occupant = state.bathroom.occupied ? state.bathroom.occupant : null;
+
+    if (!occupant || occupant.id !== clientId) {
+      if (alarmTurn) {
+        alarmTurn = null;
+        sounds.stopAlarm();
+        clearAlarmToasts();
+      }
+      return;
+    }
+
+    const turn = ensureAlarmTurn(occupant);
+    const elapsed = Math.max(0, serverNow() - occupant.startedAt);
+    const level = thresholdLevel(elapsed);
+    if (level === 0) return;
+
+    if (level === 21) {
+      turn.fired.add(10);
+      turn.fired.add(20);
+      triggerAlarm(21);
+    } else if (level === 20) {
+      turn.fired.add(10);
+      triggerAlarm(20);
+    } else if (level === 10) {
+      triggerAlarm(10);
+    }
+  }
+
+  /** Evento `alarm` enviado por el servidor justo al cruzar cada umbral. */
+  function handleAlarmEvent(data) {
+    if (!data || !state) return;
+    const occupant = state.bathroom.occupied ? state.bathroom.occupant : null;
+    if (!occupant || occupant.id !== clientId) return;
+    if (occupant.id !== data.occupantId || occupant.startedAt !== data.startedAt) return;
+
+    const level = Number(data.level);
+    if (![10, 20, 21].includes(level)) return;
+
+    if (Number.isFinite(data.at)) serverOffset = data.at - Date.now();
+
+    const turn = ensureAlarmTurn(occupant);
+    if (level === 21) {
+      turn.fired.add(10);
+      turn.fired.add(20);
+    } else if (level === 20) {
+      turn.fired.add(10);
+    }
+
+    triggerAlarm(level);
+
+    const v = getView();
+    if (v.level !== renderedLevel()) render();
+    updateTimerDom(v);
+  }
+
+  // ------------------------------------------------------------- turno y estado
+
+  function handleTurnTransition(v, initial) {
+    if (initial) {
+      wasMyTurn = v.myTurn;
+      return;
+    }
+
+    if (v.myTurn && !wasMyTurn) {
+      wasMyTurn = true;
+      showTurnToast();
+      sounds.playTurnChime();
+      showBrowserNotification(
+        '¡Es tu turno en Baño Libre!',
+        'El baño está disponible. Entra ahora para no hacer esperar a los demás.',
+        'bano-libre-turno'
+      );
+      announce('¡Es tu turno! El baño está disponible.');
+    } else if (!v.myTurn && wasMyTurn) {
+      wasMyTurn = false;
+      hideTurnToast();
+    } else {
+      wasMyTurn = v.myTurn;
+    }
+  }
+
+  function announceStateChange(previousState, v) {
+    if (v.myTurn) return; // el turno tiene su propio anuncio
+
+    const prevOcc = previousState.bathroom.occupied ? previousState.bathroom.occupant : null;
+
+    if (prevOcc && !v.occupant) {
+      announce(v.queue.length > 0 ? `El baño está disponible. Le toca a ${v.head.name}.` : 'El baño está disponible.');
+      return;
+    }
+
+    if (!prevOcc && v.occupant) {
+      announce(
+        v.iAmOccupant ? 'Has ocupado el baño. El temporizador está en marcha.' : `${v.occupant.name} está usando el baño.`
+      );
+      return;
+    }
+
+    const previousIds = new Set(previousState.queue.map((person) => person.id));
+    const added = v.queue.filter((person) => !previousIds.has(person.id));
+    if (added.length === 1) {
+      const person = added[0];
+      announce(
+        person.id === clientId
+          ? `Te has unido a la lista en la posición ${v.myIndex + 1}.`
+          : `${person.name} se ha unido a la lista de espera.`
+      );
+      return;
+    }
+
+    if (v.queue.length < previousState.queue.length) {
+      announce('La lista de espera ha cambiado.');
+    }
+  }
+
+  function applyState(next, { initial = false } = {}) {
+    if (!next || typeof next !== 'object' || !next.bathroom || !Array.isArray(next.queue)) return false;
+
+    // Descarta estados atrasados del mismo servidor (p. ej. una respuesta HTTP
+    // que llega después de un evento SSE más reciente).
+    if (
+      state &&
+      next.instanceId &&
+      state.instanceId === next.instanceId &&
+      Number.isFinite(next.revision) &&
+      Number.isFinite(state.revision) &&
+      next.revision < state.revision
+    ) {
+      return false;
+    }
+
+    const previousState = state;
+    state = next;
+    if (Number.isFinite(next.serverNow)) serverOffset = next.serverNow - Date.now();
+
+    const firstState = initial || !stateReceivedOnce;
+    stateReceivedOnce = true;
+
+    const v = getView();
+    handleTurnTransition(v, firstState);
+    render();
+    evaluateAlarms();
+    if (!firstState && previousState) announceStateChange(previousState, v);
+    return true;
+  }
+
+  function tick() {
+    if (!state || !els) return;
+    const v = getView();
+
+    if (v.occupant) {
+      evaluateAlarms();
+      updateTimerDom(v);
+      updateDocumentTitle(v);
+      if (v.level !== renderedLevel()) render();
+    } else {
+      evaluateAlarms();
+    }
+
+    if (
+      Date.now() - lastRenderAt > REFRESH_META_MS &&
+      !actionPending &&
+      !els.nameDialog.open &&
+      !els.confirmDialog.open
+    ) {
+      render();
+    }
+  }
+
+  // ------------------------------------------------------------- API y acciones
+
+  class ApiClientError extends Error {
+    constructor(message, code) {
+      super(message);
+      this.name = 'ApiClientError';
+      this.code = code || 'REQUEST_FAILED';
+    }
+  }
+
+  async function apiRequest(path, body) {
+    const options = { method: body === undefined ? 'GET' : 'POST', headers: { Accept: 'application/json' } };
+    if (body !== undefined) {
+      options.headers['Content-Type'] = 'application/json';
+      options.body = JSON.stringify(body);
+    }
+
+    let response;
+    try {
+      response = await fetch(path, options);
+    } catch {
+      throw new ApiClientError('No se pudo conectar con el servidor. Revisa la red e inténtalo de nuevo.', 'NETWORK');
+    }
+
+    let payload = null;
+    try {
+      payload = await response.json();
+    } catch {
+      payload = null;
+    }
+
+    if (!response.ok || !payload || payload.ok === false) {
+      throw new ApiClientError(
+        (payload && payload.error) || 'No se pudo completar la acción. Inténtalo de nuevo.',
+        (payload && payload.code) || 'HTTP_ERROR'
+      );
+    }
+
+    return payload;
+  }
+
+  async function fetchInitialState() {
+    try {
+      const data = await apiRequest('/api/state');
+      applyState(data, { initial: true });
+    } catch {
+      /* EventSource reintentará y enviará el estado al conectar */
+    }
+  }
+
+  async function runAction(action) {
+    if (actionPending) return;
+    void armAudio();
+
+    if (!myName) {
+      openNameDialog({ required: true });
+      return;
+    }
+
+    const view = getView();
+
+    if (action === 'leave') {
+      const confirmed = await askConfirm({
+        title: '¿Salir de la lista?',
+        message: 'Perderás tu lugar en la fila. Si el baño queda libre, no te avisaremos.',
+        confirmLabel: 'Sí, salir',
+      });
+      if (!confirmed) return;
+    } else if (action === 'force-exit') {
+      if (!view.occupant) return;
+      const confirmed = await askConfirm({
+        title: '¿Liberar el baño?',
+        message: `Márcalo solo si ${view.occupant.name} ya salió y olvidó pulsar «Salir del baño». Se detendrán las alarmas y pasará el siguiente turno.`,
+        confirmLabel: 'Sí, está libre',
+        danger: true,
+      });
+      if (!confirmed) return;
+    } else if (action === 'skip-head') {
+      if (!view.head) return;
+      const confirmed = await askConfirm({
+        title: `¿Saltar el turno de ${view.head.name}?`,
+        message: 'Se quitará de la lista y pasará la siguiente persona. Úsalo solo si no está presente o ya se fue.',
+        confirmLabel: 'Saltar turno',
+        danger: true,
+      });
+      if (!confirmed) return;
+    }
+
+    const requests = {
+      occupy: { path: '/api/occupy', body: { clientId, name: myName } },
+      join: { path: '/api/queue', body: { clientId, name: myName } },
+      leave: { path: '/api/leave', body: { clientId } },
+      exit: { path: '/api/exit', body: { clientId } },
+      'force-exit': { path: '/api/exit', body: { clientId } },
+      'skip-head': { path: '/api/skip-head', body: { clientId } },
+    };
+
+    const request = requests[action];
+    if (!request) return;
+
+    actionPending = action;
+    render();
+
+    try {
+      const result = await apiRequest(request.path, request.body);
+      actionPending = null;
+
+      if (result && result.state) applyState(result.state);
+      else render();
+
+      if (action === 'occupy' && result.occupied) {
+        sounds.stopChime();
+      } else if (action === 'join' && result.joined) {
+        const current = getView();
+        const position = current.myIndex >= 0 ? `Ocupas la posición ${current.myIndex + 1}. ` : '';
+        showToast('success', 'Estás en la lista', `${position}Te avisaremos cuando sea tu turno.`);
+      } else if (action === 'leave' && result.left) {
+        showToast('info', 'Has salido de la lista', 'Ya no estás en la fila.');
+      } else if (action === 'force-exit' && result.forced) {
+        showToast('success', 'Baño liberado', 'El siguiente turno ya está disponible.');
+      } else if (action === 'skip-head' && result.skipped) {
+        const who = result.skippedClient && result.skippedClient.name ? result.skippedClient.name : 'La persona';
+        showToast('info', 'Turno saltado', `${who} salió de la lista.`);
+      }
+    } catch (error) {
+      actionPending = null;
+      render();
+      showToast('error', 'No se pudo completar', error && error.message ? error.message : 'Inténtalo de nuevo.');
+
+      const code = error && error.code;
+      if (['BATHROOM_FREE', 'OCCUPIED', 'NOT_YOUR_TURN', 'ALREADY_OCCUPANT', 'CANNOT_SKIP_SELF'].includes(code)) {
+        fetchInitialState();
+      }
+    }
+  }
+
+  // ------------------------------------------------------------- diálogos
+
+  function showNameError(message) {
+    els.nameError.textContent = message;
+    els.nameError.hidden = false;
+    els.nameInput.setAttribute('aria-invalid', 'true');
+  }
+
+  function clearNameError() {
+    els.nameError.hidden = true;
+    els.nameError.textContent = '';
+    els.nameInput.removeAttribute('aria-invalid');
+  }
+
+  function openNameDialog({ required = false } = {}) {
+    if (!els || els.nameDialog.open) return;
+    nameDialogRequired = Boolean(required) || !myName;
+
+    els.nameEyebrow.textContent = nameDialogRequired ? 'Antes de empezar' : 'Tu perfil';
+    els.nameTitle.textContent = nameDialogRequired ? '¿Cómo te llamas?' : 'Cambiar mi nombre';
+    els.nameDesc.textContent = nameDialogRequired
+      ? 'Lo mostraremos en la lista de espera para que todos sepan a quién le toca.'
+      : 'El cambio se verá en la lista y en el baño si estás ocupándolo.';
+    els.nameCancel.hidden = nameDialogRequired;
+    els.nameSubmitLabel.textContent = nameDialogRequired ? 'Continuar' : 'Guardar';
+    els.nameInput.value = myName || '';
+    els.nameSubmit.disabled = false;
+    els.nameCancel.disabled = false;
+    clearNameError();
+
+    els.nameDialog.showModal();
+    window.setTimeout(() => {
+      els.nameInput.focus();
+      els.nameInput.select();
+    }, 30);
+  }
+
+  function closeNameDialog() {
+    if (nameDialogRequired) return;
+    if (els.nameDialog.open) els.nameDialog.close();
+  }
+
+  async function handleNameSubmit(event) {
+    event.preventDefault();
+    clearNameError();
+
+    const name = normalizeName(els.nameInput.value);
+    if (!name) {
+      showNameError('Escribe un nombre para continuar.');
+      els.nameInput.focus();
+      return;
+    }
+    if (Array.from(name).length > MAX_NAME_LENGTH) {
+      showNameError(`El nombre no puede superar los ${MAX_NAME_LENGTH} caracteres.`);
+      els.nameInput.focus();
+      return;
+    }
+
+    const inLobby = Boolean(
+      state &&
+        ((state.bathroom.occupied && state.bathroom.occupant.id === clientId) ||
+          state.queue.some((person) => person.id === clientId))
+    );
+    const previousName = myName;
+
+    els.nameSubmit.disabled = true;
+    els.nameCancel.disabled = true;
+
+    try {
+      if (inLobby) {
+        const result = await apiRequest('/api/rename', { clientId, name });
+        if (result && result.state) applyState(result.state);
+      }
+
+      myName = name;
+      storage.set(STORAGE_KEYS.name, myName);
+      updateProfileUI();
+      if (els.nameDialog.open) els.nameDialog.close();
+      render();
+
+      if (!inLobby) {
+        if (previousName) showToast('success', 'Nombre actualizado', `Ahora te llamas ${myName}.`);
+        else showToast('success', `Hola, ${myName}`, 'Ya puedes ocupar el baño o unirte a la lista.');
+      }
+    } catch (error) {
+      showNameError(
+        error && error.message ? error.message : 'No se pudo guardar el nombre. Inténtalo de nuevo.'
+      );
+    } finally {
+      els.nameSubmit.disabled = false;
+      els.nameCancel.disabled = false;
+    }
+  }
+
+  function settleConfirm(result) {
+    const resolve = confirmResolver;
+    confirmResolver = null;
+    if (els.confirmDialog.open) els.confirmDialog.close();
+    if (resolve) resolve(result);
+  }
+
+  function askConfirm({ title, message, confirmLabel = 'Confirmar', cancelLabel = 'Cancelar', danger = false }) {
+    return new Promise((resolve) => {
+      if (confirmResolver) settleConfirm(false);
+      confirmResolver = resolve;
+
+      els.confirmTitle.textContent = title;
+      els.confirmDesc.textContent = message;
+      els.confirmOk.textContent = confirmLabel;
+      els.confirmCancel.textContent = cancelLabel;
+      els.confirmOk.classList.toggle('btn-danger', Boolean(danger));
+      els.confirmOk.classList.toggle('btn-primary', !danger);
+
+      els.confirmDialog.showModal();
+      window.setTimeout(() => els.confirmCancel.focus(), 25);
+    });
+  }
+
+  // ------------------------------------------------------------- conexión SSE
+
+  function setConnection(status) {
+    if (!els) return;
+    els.connPill.dataset.state = status;
+    els.connText.textContent =
+      status === 'online' ? 'En línea' : status === 'offline' ? 'Reconectando…' : 'Conectando…';
+  }
+
+  function startPollingFallback() {
+    setConnection('offline');
+    const poll = async () => {
+      try {
+        const data = await apiRequest('/api/state');
+        setConnection('online');
+        applyState(data);
+      } catch {
+        setConnection('offline');
+      }
+    };
+    void poll();
+    window.setInterval(poll, 2000);
+  }
+
+  function connectEvents() {
+    if (!('EventSource' in window)) {
+      startPollingFallback();
+      return;
+    }
+
+    if (eventSource) {
+      try {
+        eventSource.close();
+      } catch {
+        /* ignorar */
+      }
+    }
+
+    eventSource = new EventSource('/api/events');
+
+    eventSource.onopen = () => {
+      setConnection('online');
+    };
+
+    eventSource.addEventListener('state', (event) => {
+      let data;
+      try {
+        data = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      setConnection('online');
+      applyState(data);
+    });
+
+    eventSource.addEventListener('alarm', (event) => {
+      let data;
+      try {
+        data = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      handleAlarmEvent(data);
+    });
+
+    eventSource.onerror = () => {
+      setConnection('offline');
+    };
+  }
+
+  // ------------------------------------------------------------- inicialización
+
+  function cacheDom() {
+    const byId = (id) => document.getElementById(id);
+    els = {
+      connPill: byId('conn-pill'),
+      connText: byId('conn-text'),
+      alertsBtn: byId('alerts-btn'),
+      alertsLabel: byId('alerts-label'),
+      alertsIconUse: byId('alerts-icon-use'),
+      profileBtn: byId('profile-btn'),
+      profileAvatar: byId('profile-avatar'),
+      profileName: byId('profile-name'),
+
+      heroCard: byId('hero-card'),
+      chipText: byId('status-chip-text'),
+      occupantChip: byId('occupant-chip'),
+      occupantAvatar: byId('occupant-avatar'),
+      occupantName: byId('occupant-name'),
+      eyebrow: byId('hero-eyebrow'),
+      title: byId('hero-title'),
+      desc: byId('hero-desc'),
+      heroTimer: byId('hero-timer'),
+      timerLabel: byId('timer-label'),
+      timerChip: byId('timer-chip'),
+      timerValue: byId('timer-value'),
+      timerFill: byId('timer-fill'),
+      heroActions: byId('hero-actions'),
+      hint: byId('hero-hint'),
+
+      queueCount: byId('queue-count'),
+      queueList: byId('queue-list'),
+      queueEmpty: byId('queue-empty'),
+      queueNote: byId('queue-note'),
+      queueNoteText: byId('queue-note-text'),
+
+      announcer: byId('sr-announcer'),
+      toastStack: byId('toast-stack'),
+
+      nameDialog: byId('name-dialog'),
+      nameForm: byId('name-form'),
+      nameEyebrow: byId('name-dialog-eyebrow'),
+      nameTitle: byId('name-dialog-title'),
+      nameDesc: byId('name-dialog-desc'),
+      nameInput: byId('name-input'),
+      nameError: byId('name-error'),
+      nameCancel: byId('name-cancel'),
+      nameSubmit: byId('name-submit'),
+      nameSubmitLabel: byId('name-submit-label'),
+
+      confirmDialog: byId('confirm-dialog'),
+      confirmForm: byId('confirm-form'),
+      confirmTitle: byId('confirm-title'),
+      confirmDesc: byId('confirm-desc'),
+      confirmCancel: byId('confirm-cancel'),
+      confirmOk: byId('confirm-ok'),
+    };
+    thresholdCards = [...document.querySelectorAll('.threshold-card')];
+  }
+
+  function bindEvents() {
+    els.heroActions.addEventListener('click', (event) => {
+      const button = event.target.closest('button[data-action]');
+      if (!button || button.disabled) return;
+      void runAction(button.dataset.action);
+    });
+
+    els.alertsBtn.addEventListener('click', () => {
+      void handleAlertsClick();
+    });
+
+    els.profileBtn.addEventListener('click', () => openNameDialog({ required: false }));
+
+    els.nameForm.addEventListener('submit', (event) => {
+      void handleNameSubmit(event);
+    });
+    els.nameInput.addEventListener('input', clearNameError);
+    els.nameCancel.addEventListener('click', closeNameDialog);
+    els.nameDialog.addEventListener('cancel', (event) => {
+      if (nameDialogRequired) event.preventDefault();
+      else nameDialogRequired = false;
+    });
+    els.nameDialog.addEventListener('click', (event) => {
+      if (event.target === els.nameDialog && !nameDialogRequired) els.nameDialog.close();
+    });
+
+    els.confirmForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      settleConfirm(true);
+    });
+    els.confirmCancel.addEventListener('click', () => settleConfirm(false));
+    els.confirmDialog.addEventListener('cancel', (event) => {
+      event.preventDefault();
+      settleConfirm(false);
+    });
+    els.confirmDialog.addEventListener('click', (event) => {
+      if (event.target === els.confirmDialog) settleConfirm(false);
+    });
+
+    // Cualquier primer gesto habilita el audio (sin re-renderizar botones:
+    // así no se pierde el clic que el usuario acaba de hacer).
+    document.addEventListener('pointerdown', () => void armAudio(), { capture: true, passive: true });
+    document.addEventListener('keydown', () => void armAudio(), { capture: true });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        updateAlertsUI();
+        if (!state) void fetchInitialState();
+        tick();
+      }
+    });
+
+    window.addEventListener('focus', () => {
+      updateAlertsUI();
+    });
+  }
+
+  function init() {
+    cacheDom();
+    bindEvents();
+    updateProfileUI();
+    updateAlertsUI();
+    render();
+    setConnection('connecting');
+
+    if (!myName) openNameDialog({ required: true });
+
+    void fetchInitialState();
+    connectEvents();
+    window.setInterval(tick, 250);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init, { once: true });
+  } else {
+    init();
+  }
+})();
