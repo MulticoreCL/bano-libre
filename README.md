@@ -2,6 +2,10 @@
 
 Lista de espera para el baño compartido que funciona en tu **red local**, sin dominio, sin cuentas y sin conexión a internet. Cada persona entra desde el navegador de su móvil u ordenador, se apunta a la fila y recibe un aviso cuando el baño queda libre y le toca.
 
+Repositorio: [github.com/MulticoreCL/bano-libre](https://github.com/MulticoreCL/bano-libre)
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/MulticoreCL/bano-libre)
+
 ![Vista de escritorio](docs/captura-escritorio.png)
 
 <p align="center">
@@ -88,7 +92,9 @@ GitHub Pages solo publica archivos estáticos (HTML, CSS y JavaScript). Baño Li
 
 ### Opción recomendada: GitHub + Render
 
-1. Crea un repositorio vacío en [github.com/new](https://github.com/new) llamado `bano-libre` (sin README ni plantillas).
+Este proyecto ya está publicado en [MulticoreCL/bano-libre](https://github.com/MulticoreCL/bano-libre). Para desplegar tu propia copia:
+
+1. Crea un repositorio vacío en [github.com/new](https://github.com/new) llamado `bano-libre` (sin README ni plantillas), o haz un *fork* del repositorio original.
 2. En la carpeta `bano-libre`, si aún no es un repositorio Git:
 
    ```powershell
