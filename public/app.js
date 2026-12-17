@@ -19,7 +19,9 @@
     clientId: 'banoLibre.clientId',
     name: 'banoLibre.name',
   });
-  const MAX_NAME_LENGTH = 30;
+  const MAX_NAME_LENGTH = 15;
+  const DEFAULT_EARLY_EXIT_TARGET_MINUTES = 10;
+  const DEFAULT_POINTS_PER_MINUTE = 1;
   const CLIENT_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
   const REFRESH_META_MS = 30_000;
 
@@ -55,6 +57,7 @@
 
   function normalizeName(value) {
     return String(value == null ? '' : value)
+      .replace(/[\u200b-\u200d\ufeff]/g, '')
       .replace(/[\u0000-\u001f\u007f]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
@@ -111,6 +114,34 @@
     return 0;
   }
 
+  function earlyExitTargetMinutes() {
+    const value = state && state.scoring ? Number(state.scoring.earlyExitTargetMinutes) : NaN;
+    return Number.isFinite(value) && value > 0 ? value : DEFAULT_EARLY_EXIT_TARGET_MINUTES;
+  }
+
+  function pointsPerMinute() {
+    const value = state && state.scoring ? Number(state.scoring.pointsPerMinute) : NaN;
+    return Number.isFinite(value) && value > 0 ? value : DEFAULT_POINTS_PER_MINUTE;
+  }
+
+  /**
+   * Puntos que ganaría quien ocupa el baño si saliera ahora mismo. Debe coincidir
+   * con pointsForExit() del servidor: 10 pts menos 1 por cada minuto completo.
+   */
+  function pointsIfExitNow(elapsedMs) {
+    const ms = Math.max(0, Number.isFinite(elapsedMs) ? elapsedMs : 0);
+    const minutesUsed = Math.floor(ms / 60_000);
+    return Math.max(0, earlyExitTargetMinutes() - minutesUsed) * pointsPerMinute();
+  }
+
+  function pointsLabel(points) {
+    return `${points} ${points === 1 ? 'pt' : 'pts'}`;
+  }
+
+  function pointsWord(points) {
+    return `${points} ${points === 1 ? 'punto' : 'puntos'}`;
+  }
+
   function svgIcon(name, className = 'icon') {
     const svg = document.createElementNS(SVG_NS, 'svg');
     svg.setAttribute('class', className);
@@ -143,6 +174,7 @@
   let serverOffset = 0; // serverNow - Date.now()
   let stateReceivedOnce = false;
   let actionPending = null;
+  let autoRegisterAttempt = null;
   let wasMyTurn = false;
   let turnToastEl = null;
   let alarmTurn = null; // { key, fired: Set<number> }
@@ -745,7 +777,7 @@
     if (v.occupant) {
       if (v.iAmOccupant) {
         if (v.level >= 21) return 'Marca «Salir del baño» para detener la alarma y avisar a la siguiente persona.';
-        return 'Al terminar, pulsa «Salir del baño». Se detendrán los avisos y pasará la siguiente persona.';
+        return 'Al terminar, pulsa «Salir del baño». Si sales antes de los 10 min, sumas puntos y pasas el turno.';
       }
 
       if (v.level >= 21) {
@@ -941,6 +973,99 @@
     els.queueNoteText.textContent = note;
   }
 
+  /** Muestra a quien ocupa el baño cuántos puntos ganaría si saliera ahora. */
+  function updateHeroPoints(v) {
+    if (!els.heroPoints) return;
+    if (!v.occupant || !v.iAmOccupant) {
+      els.heroPoints.hidden = true;
+      return;
+    }
+
+    els.heroPoints.hidden = false;
+    const target = earlyExitTargetMinutes();
+    const points = pointsIfExitNow(v.elapsed);
+
+    if (v.level >= 10 || points <= 0) {
+      els.heroPoints.dataset.state = 'none';
+      els.heroPointsText.textContent = `Ya no sumas puntos por este uso (límite: ${target} min)`;
+    } else {
+      els.heroPoints.dataset.state = 'earning';
+      els.heroPointsText.textContent = `Si sales ahora ganas +${pointsWord(points)}`;
+    }
+  }
+
+  /** Pinta la tabla global de usuarios ordenada por puntos. */
+  function renderLeaderboard() {
+    const board = state && Array.isArray(state.leaderboard) ? state.leaderboard : [];
+    els.leaderboardCount.textContent = String(board.length);
+    els.leaderboardEmpty.hidden = board.length > 0;
+    els.leaderboardTableWrap.hidden = board.length === 0;
+    els.leaderboardBody.replaceChildren();
+
+    const mine = board.find((entry) => entry.id === clientId) || null;
+    if (mine) {
+      els.myPoints.hidden = false;
+      els.myRank.textContent = `${mine.rank}.º de ${board.length}`;
+      els.myPointsTotal.textContent = pointsLabel(mine.points);
+      els.myPointsDetail.textContent =
+        mine.earlyExits > 0
+          ? `${plural(mine.earlyExits, 'salida anticipada', 'salidas anticipadas')} · Los puntos se acumulan en tu perfil.`
+          : 'Aún no has sumado puntos. Sal antes de los 10 min para estrenarte.';
+    } else {
+      els.myPoints.hidden = true;
+    }
+
+    for (const entry of board) {
+      const row = document.createElement('tr');
+      if (entry.id === clientId) row.className = 'is-me';
+
+      const rankCell = document.createElement('td');
+      rankCell.className = 'col-rank';
+      const badge = document.createElement('span');
+      badge.className = `rank-badge${entry.rank <= 3 ? ` rank-badge--${entry.rank}` : ''}`;
+      badge.textContent = String(entry.rank);
+      rankCell.append(badge);
+
+      const userCell = document.createElement('td');
+      const userWrap = document.createElement('div');
+      userWrap.className = 'leaderboard-user';
+
+      const avatar = document.createElement('span');
+      avatar.className = 'leaderboard-avatar';
+      avatar.setAttribute('aria-hidden', 'true');
+      avatar.textContent = initialsOf(entry.name);
+      const hue = hashHue(entry.name);
+      avatar.style.background = `hsl(${hue} 70% 91%)`;
+      avatar.style.color = `hsl(${hue} 62% 28%)`;
+
+      const nameWrap = document.createElement('span');
+      nameWrap.className = 'leaderboard-name';
+      const nameText = document.createElement('span');
+      nameText.textContent = entry.name;
+      nameWrap.append(nameText);
+      if (entry.id === clientId) {
+        const you = document.createElement('span');
+        you.className = 'you-pill';
+        you.textContent = 'Tú';
+        nameWrap.append(you);
+      }
+
+      userWrap.append(avatar, nameWrap);
+      userCell.append(userWrap);
+
+      const exitsCell = document.createElement('td');
+      exitsCell.className = 'col-exits leaderboard-exits';
+      exitsCell.textContent = String(entry.earlyExits);
+
+      const pointsCell = document.createElement('td');
+      pointsCell.className = 'col-points leaderboard-points';
+      pointsCell.textContent = pointsLabel(entry.points);
+
+      row.append(rankCell, userCell, exitsCell, pointsCell);
+      els.leaderboardBody.append(row);
+    }
+  }
+
   function updateDocumentTitle(v) {
     let title;
     if (v.myTurn) title = '¡Es tu turno! · Baño Libre';
@@ -1057,14 +1182,16 @@
       els.timerChip.hidden = true;
       els.timerFill.style.width = '0%';
     }
+    updateHeroPoints(v);
 
     // Acciones y pista
     renderActions(computeActions(v));
     els.hint.textContent = computeHint(v);
 
-    // Umbrales y cola
+    // Umbrales, cola y clasificación
     renderThresholds(v);
     renderQueue(v);
+    renderLeaderboard();
 
     // Otros
     updateDocumentTitle(v);
@@ -1222,6 +1349,7 @@
     const v = getView();
     if (v.level !== renderedLevel()) render();
     updateTimerDom(v);
+    updateHeroPoints(v);
   }
 
   // ------------------------------------------------------------- turno y estado
@@ -1312,6 +1440,7 @@
     render();
     evaluateAlarms();
     if (!firstState && previousState) announceStateChange(previousState, v);
+    ensureSilentRegistration();
     return true;
   }
 
@@ -1322,6 +1451,7 @@
     if (v.occupant) {
       evaluateAlarms();
       updateTimerDom(v);
+      updateHeroPoints(v);
       updateDocumentTitle(v);
       if (v.level !== renderedLevel()) render();
     } else {
@@ -1388,6 +1518,64 @@
     }
   }
 
+  // ------------------------------------------------------------- registro de usuario
+
+  function isRegisteredInState() {
+    return Boolean(
+      state && Array.isArray(state.leaderboard) && state.leaderboard.some((entry) => entry.id === clientId)
+    );
+  }
+
+  /** Registra al usuario o cambia su nombre en el servidor; conserva sus puntos. */
+  async function registerIdentity(name) {
+    const result = await apiRequest('/api/register', { clientId, name });
+    autoRegisterAttempt = null;
+    if (result && result.state) applyState(result.state);
+    return result;
+  }
+
+  /**
+   * Si el navegador ya tenía un nombre guardado pero el servidor no conoce a
+   * este dispositivo (primer arranque tras la actualización, estado reiniciado,
+   * etc.), lo registra en segundo plano. Si el nombre está ocupado, pide otro.
+   */
+  function ensureSilentRegistration() {
+    if (!state || !myName || isRegisteredInState()) return;
+    if (els && els.nameDialog && els.nameDialog.open) return;
+
+    const key = `${state.instanceId}|${myName}`;
+    if (autoRegisterAttempt === key) return;
+    autoRegisterAttempt = key;
+
+    apiRequest('/api/register', { clientId, name: myName })
+      .then((result) => {
+        if (result && result.state) applyState(result.state);
+      })
+      .catch((error) => {
+        if (error && (error.code === 'NAME_TAKEN' || error.code === 'INVALID_NAME')) {
+          openNameDialog({ required: true, prefill: myName, error: error.message });
+        } else {
+          autoRegisterAttempt = null;
+        }
+      });
+  }
+
+  /** Garantiza que el dispositivo esté registrado antes de ejecutar una acción. */
+  async function ensureRegistered() {
+    if (isRegisteredInState()) return true;
+    try {
+      await registerIdentity(myName);
+      return true;
+    } catch (error) {
+      if (error && (error.code === 'NAME_TAKEN' || error.code === 'INVALID_NAME')) {
+        openNameDialog({ required: true, prefill: myName, error: error.message });
+      } else {
+        showToast('error', 'No se pudo conectar', error && error.message ? error.message : 'Inténtalo de nuevo.');
+      }
+      return false;
+    }
+  }
+
   async function runAction(action) {
     if (actionPending) return;
     void armAudio();
@@ -1396,6 +1584,9 @@
       openNameDialog({ required: true });
       return;
     }
+
+    const ready = await ensureRegistered();
+    if (!ready) return;
 
     const view = getView();
 
@@ -1427,8 +1618,8 @@
     }
 
     const requests = {
-      occupy: { path: '/api/occupy', body: { clientId, name: myName } },
-      join: { path: '/api/queue', body: { clientId, name: myName } },
+      occupy: { path: '/api/occupy', body: { clientId } },
+      join: { path: '/api/queue', body: { clientId } },
       leave: { path: '/api/leave', body: { clientId } },
       exit: { path: '/api/exit', body: { clientId } },
       'force-exit': { path: '/api/exit', body: { clientId } },
@@ -1456,6 +1647,18 @@
         showToast('success', 'Estás en la lista', `${position}Te avisaremos cuando sea tu turno.`);
       } else if (action === 'leave' && result.left) {
         showToast('info', 'Has salido de la lista', 'Ya no estás en la fila.');
+      } else if (action === 'exit' && result && !result.forced && !result.alreadyFree) {
+        const earned = Number(result.pointsEarned) || 0;
+        const total = Number.isFinite(result.totalPoints) ? result.totalPoints : null;
+        if (earned > 0) {
+          const extra = total !== null ? ` Ya tienes ${pointsWord(total)} en la clasificación.` : '';
+          showToast('success', `¡Ganaste +${pointsWord(earned)}!`, `Por salir antes de los 10 minutos.${extra}`, {
+            icon: 'i-star',
+            duration: 6000,
+          });
+        } else {
+          showToast('info', 'Sin puntos esta vez', 'Para sumar puntos hay que salir antes de los 10 minutos.');
+        }
       } else if (action === 'force-exit' && result.forced) {
         showToast('success', 'Baño liberado', 'El siguiente turno ya está disponible.');
       } else if (action === 'skip-head' && result.skipped) {
@@ -1468,7 +1671,11 @@
       showToast('error', 'No se pudo completar', error && error.message ? error.message : 'Inténtalo de nuevo.');
 
       const code = error && error.code;
-      if (['BATHROOM_FREE', 'OCCUPIED', 'NOT_YOUR_TURN', 'ALREADY_OCCUPANT', 'CANNOT_SKIP_SELF'].includes(code)) {
+      if (
+        ['BATHROOM_FREE', 'OCCUPIED', 'NOT_YOUR_TURN', 'ALREADY_OCCUPANT', 'CANNOT_SKIP_SELF', 'NOT_REGISTERED'].includes(
+          code
+        )
+      ) {
         fetchInitialState();
       }
     }
@@ -1488,21 +1695,42 @@
     els.nameInput.removeAttribute('aria-invalid');
   }
 
-  function openNameDialog({ required = false } = {}) {
+  function updateNameCounter() {
+    if (!els || !els.nameCounter) return;
+    const length = Array.from(normalizeName(els.nameInput.value)).length;
+    els.nameCounter.textContent = `${length}/${MAX_NAME_LENGTH}`;
+    els.nameCounter.classList.toggle('is-over', length > MAX_NAME_LENGTH);
+  }
+
+  function openNameDialog({ required = false, prefill = null, error = null } = {}) {
     if (!els || els.nameDialog.open) return;
     nameDialogRequired = Boolean(required) || !myName;
+    const conflict = Boolean(error) && nameDialogRequired;
 
-    els.nameEyebrow.textContent = nameDialogRequired ? 'Antes de empezar' : 'Tu perfil';
-    els.nameTitle.textContent = nameDialogRequired ? '¿Cómo te llamas?' : 'Cambiar mi nombre';
-    els.nameDesc.textContent = nameDialogRequired
-      ? 'Lo mostraremos en la lista de espera para que todos sepan a quién le toca.'
-      : 'El cambio se verá en la lista y en el baño si estás ocupándolo.';
+    if (conflict) {
+      els.nameEyebrow.textContent = 'Nombre no disponible';
+      els.nameTitle.textContent = 'Elige otro nombre';
+      els.nameDesc.textContent = 'Ese nombre ya está en uso. Escribe otro diferente, de hasta 15 caracteres.';
+    } else if (nameDialogRequired) {
+      els.nameEyebrow.textContent = 'Antes de empezar';
+      els.nameTitle.textContent = '¿Cómo te llamas?';
+      els.nameDesc.textContent =
+        'Lo mostraremos en la lista de espera para que todos sepan a quién le toca. Máximo 15 caracteres y sin repetir.';
+    } else {
+      els.nameEyebrow.textContent = 'Tu perfil';
+      els.nameTitle.textContent = 'Cambiar mi nombre';
+      els.nameDesc.textContent =
+        'El cambio se verá en la lista, en el baño y en la clasificación. Conservarás tus puntos y tu nombre no puede estar repetido.';
+    }
+
     els.nameCancel.hidden = nameDialogRequired;
     els.nameSubmitLabel.textContent = nameDialogRequired ? 'Continuar' : 'Guardar';
-    els.nameInput.value = myName || '';
+    els.nameInput.value = prefill != null ? prefill : myName || '';
     els.nameSubmit.disabled = false;
     els.nameCancel.disabled = false;
     clearNameError();
+    updateNameCounter();
+    if (error) showNameError(error);
 
     els.nameDialog.showModal();
     window.setTimeout(() => {
@@ -1532,21 +1760,12 @@
       return;
     }
 
-    const inLobby = Boolean(
-      state &&
-        ((state.bathroom.occupied && state.bathroom.occupant.id === clientId) ||
-          state.queue.some((person) => person.id === clientId))
-    );
     const previousName = myName;
-
     els.nameSubmit.disabled = true;
     els.nameCancel.disabled = true;
 
     try {
-      if (inLobby) {
-        const result = await apiRequest('/api/rename', { clientId, name });
-        if (result && result.state) applyState(result.state);
-      }
+      await registerIdentity(name);
 
       myName = name;
       storage.set(STORAGE_KEYS.name, myName);
@@ -1554,14 +1773,17 @@
       if (els.nameDialog.open) els.nameDialog.close();
       render();
 
-      if (!inLobby) {
-        if (previousName) showToast('success', 'Nombre actualizado', `Ahora te llamas ${myName}.`);
-        else showToast('success', `Hola, ${myName}`, 'Ya puedes ocupar el baño o unirte a la lista.');
+      if (!previousName) {
+        showToast('success', `Hola, ${myName}`, 'Ya puedes ocupar el baño o unirte a la lista.');
+      } else if (previousName !== myName) {
+        showToast('success', 'Nombre actualizado', `Ahora te llamas ${myName}. Conservas tus puntos.`);
       }
     } catch (error) {
       showNameError(
         error && error.message ? error.message : 'No se pudo guardar el nombre. Inténtalo de nuevo.'
       );
+      els.nameInput.focus();
+      els.nameInput.select();
     } finally {
       els.nameSubmit.disabled = false;
       els.nameCancel.disabled = false;
@@ -1689,6 +1911,8 @@
       timerChip: byId('timer-chip'),
       timerValue: byId('timer-value'),
       timerFill: byId('timer-fill'),
+      heroPoints: byId('hero-points'),
+      heroPointsText: byId('hero-points-text'),
       heroActions: byId('hero-actions'),
       hint: byId('hero-hint'),
 
@@ -1697,6 +1921,15 @@
       queueEmpty: byId('queue-empty'),
       queueNote: byId('queue-note'),
       queueNoteText: byId('queue-note-text'),
+
+      leaderboardCount: byId('leaderboard-count'),
+      leaderboardTableWrap: byId('leaderboard-table-wrap'),
+      leaderboardBody: byId('leaderboard-body'),
+      leaderboardEmpty: byId('leaderboard-empty'),
+      myPoints: byId('my-points'),
+      myRank: byId('my-rank'),
+      myPointsTotal: byId('my-points-total'),
+      myPointsDetail: byId('my-points-detail'),
 
       announcer: byId('sr-announcer'),
       toastStack: byId('toast-stack'),
@@ -1707,6 +1940,7 @@
       nameTitle: byId('name-dialog-title'),
       nameDesc: byId('name-dialog-desc'),
       nameInput: byId('name-input'),
+      nameCounter: byId('name-counter'),
       nameError: byId('name-error'),
       nameCancel: byId('name-cancel'),
       nameSubmit: byId('name-submit'),
@@ -1738,14 +1972,19 @@
     els.nameForm.addEventListener('submit', (event) => {
       void handleNameSubmit(event);
     });
-    els.nameInput.addEventListener('input', clearNameError);
+    els.nameInput.addEventListener('input', () => {
+      clearNameError();
+      updateNameCounter();
+    });
     els.nameCancel.addEventListener('click', closeNameDialog);
     els.nameDialog.addEventListener('cancel', (event) => {
       if (nameDialogRequired) event.preventDefault();
-      else nameDialogRequired = false;
     });
     els.nameDialog.addEventListener('click', (event) => {
-      if (event.target === els.nameDialog && !nameDialogRequired) els.nameDialog.close();
+      if (event.target === els.nameDialog && !nameDialogRequired) closeNameDialog();
+    });
+    els.nameDialog.addEventListener('close', () => {
+      ensureSilentRegistration();
     });
 
     els.confirmForm.addEventListener('submit', (event) => {

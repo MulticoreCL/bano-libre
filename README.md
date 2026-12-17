@@ -31,11 +31,13 @@ Lista de espera para el baño compartido que funciona en tu **red local**, sin d
   <img src="docs/captura-alarma.png" alt="Estado de alarma continua a los 21 minutos" width="720">
 </p>
 
-- **Salida normal**: «Salir del baño» detiene las alarmas y pasa el turno a la siguiente persona.
-- **Salida forzada**: «El baño ya está libre» permite liberar el baño si quien lo ocupaba olvidó marcar su salida. Pide confirmación y también detiene las alarmas del ocupante anterior.
+- **Salida normal con puntos**: «Salir del baño» detiene las alarmas, pasa el turno y suma puntos si sales antes de los 10 minutos.
+- **Sistema de puntos**: empiezas con 10 pts por uso y pierdes 1 por cada minuto completo dentro del baño. Salir a los 7 min da 3 pts; salir dentro del primer minuto da 10 pts; a partir de los 10 min ya no puntúa. La vista previa «Si sales ahora ganas +X puntos» se actualiza en directo.
+- **Clasificación global**: tabla de usuarios mejor puntuados, ordenada por puntos totales (desempate por salidas anticipadas y nombre), con el puesto y los puntos propios resaltados. Se actualiza al instante en todas las pantallas.
+- **Nombres únicos y cortos**: máximo **15 caracteres**; no se permiten nombres repetidos aunque cambien mayúsculas, acentos o espacios. Puedes cambiar tu nombre y conservas tus puntos.
+- **Salida forzada**: «El baño ya está libre» permite liberar el baño si quien lo ocupaba olvidó marcar su salida. Pide confirmación, también detiene las alarmas del ocupante anterior y **no reparte puntos**.
 - **Turno ausente**: «Saltar el turno de…» quita de la cabeza de la lista a quien no está presente cuando el baño ya está libre. Pide confirmación.
-- **Nombre editable**: puedes cambiar el nombre mostrado; se actualiza en la lista y en el baño si estás dentro.
-- **Persistencia**: el estado se guarda en `data/state.json`; si reinicias el servidor, el turno y el temporizador continúan donde estaban.
+- **Persistencia**: el estado se guarda en `data/state.json`; si reinicias el servidor, el turno, el temporizador, los usuarios y sus puntos continúan donde estaban.
 - **Sin dependencias externas**: solo necesitas Node.js. No hay que ejecutar `npm install`, ni fuentes, ni CDN, ni base de datos.
 
 ## Requisitos
@@ -130,14 +132,40 @@ Baño Libre no tiene login: cualquier persona que tenga la URL puede ocupar el b
 
 ## Cómo se usa
 
-1. **Escribe tu nombre** la primera vez. Se guarda en tu navegador para las próximas visitas.
-2. **Si el baño está libre y no hay fila**: pulsa «Ocupar el baño». El temporizador arranca en ese momento.
+1. **Escribe tu nombre** la primera vez: máximo 15 caracteres y no puede coincidir con el de otra persona registrada (se comparan sin mayúsculas ni acentos). Se guarda en tu navegador para las próximas visitas.
+2. **Si el baño está libre y no hay fila**: pulsa «Ocupar el baño». El temporizador arranca en ese momento y verás cuántos puntos ganarías si sales ahora.
 3. **Si está ocupado**: pulsa «Unirme a la lista». Verás tu posición y cuánto llevas esperando.
 4. **Cuando el baño quede libre**, la primera persona de la lista recibe «¡Es tu turno!» con las opciones «Entrar al baño» o «Dejar mi turno». Las demás ven quién tiene el turno.
-5. **Al terminar**, pulsa «Salir del baño». Se detienen las alarmas y la siguiente persona recibe su aviso al instante.
+5. **Al terminar**, pulsa «Salir del baño». Se detienen las alarmas, la siguiente persona recibe su aviso al instante y, si saliste antes de 10 minutos, sumas puntos y subes en la clasificación.
 6. **Si alguien no entra o no sale**:
    - Si el baño está libre pero la cabeza de la lista no aparece, cualquier otra persona puede pulsar «Saltar el turno de…».
-   - Si el baño sigue ocupado pero la persona ya salió físicamente, pulsa «El baño ya está libre». Se detendrán las alarmas del ocupante anterior.
+   - Si el baño sigue ocupado pero la persona ya salió físicamente, pulsa «El baño ya está libre». Se detendrán las alarmas del ocupante anterior y no se otorgan puntos por esa salida.
+
+## Puntos, clasificación y nombres
+
+<p align="center">
+  <img src="docs/captura-clasificacion.png" alt="Tarjeta de clasificación global con usuarios y puntos" width="820">
+</p>
+
+### Cómo se ganan puntos
+
+- Cada uso voluntario empieza con **10 puntos** y pierdes **1 punto por cada minuto completo** que estés dentro del baño:
+  - Salir dentro del primer minuto (0:00–0:59): **+10 pts**.
+  - Salir entre 1:00 y 1:59: **+9 pts**.
+  - Salir a los 7 min (7:00–7:59): **+3 pts**.
+  - Salir entre 9:00 y 9:59: **+1 pt**.
+  - Salir a partir de 10:00: **0 pts**.
+- Los puntos solo se otorgan al marcar **«Salir del baño»** estando registrado. Las salidas forzadas desde «El baño ya está libre» no puntúan ni al ocupante ni a quien libera el baño.
+- Los puntos son acumulativos entre usos y se guardan en `data/state.json` (y en el disco persistente si lo configuras en la nube).
+- La tabla **Mejores puntuaciones** es global: incluye a todos los usuarios registrados, ordenados por puntos totales; en caso de empate, por número de salidas anticipadas y luego por nombre. Los usuarios con 0 puntos también aparecen.
+- Cambiar de nombre **conserva los puntos** y actualiza la fila de la clasificación, el baño y la cola.
+
+### Nombres
+
+- Longitud máxima: **15 caracteres** (contando emojis como un solo carácter).
+- Los nombres son **únicos a nivel global**: no se puede registrar ni renombrar a un nombre que ya use otra persona. La comparación ignora mayúsculas, acentos y espacios repetidos (`Ana`, `ana` y `Ána` son el mismo nombre).
+- El nombre queda ligado al navegador/dispositivo mediante un identificador anónimo guardado en `localStorage`. Si borras los datos del navegador, tu nombre y tus puntos siguen en la clasificación, pero ese dispositivo tendrá que usar otro nombre.
+- El nombre se sincroniza automáticamente en el baño y en la cola si cambias de nombre mientras participas.
 
 ## Sonido y notificaciones: lo que conviene saber
 
@@ -149,11 +177,12 @@ Baño Libre no tiene login: cualquier persona que tenga la URL puede ocupar el b
 
 ## Datos y persistencia
 
-- El estado se guarda en `data/state.json` (se crea automáticamente al primer cambio). Incluye el ocupante, la hora de inicio y la cola.
-- Si se reinicia el servidor, se recupera el estado y el temporizador sigue contando desde la hora de inicio original.
-- Para dejar la app como nueva: detén el servidor, borra `data/state.json` y vuelve a iniciar.
+- El estado se guarda en `data/state.json` (versión 2; se crea automáticamente al primer cambio). Incluye el ocupante, la hora de inicio, la cola y los usuarios registrados con sus nombres, puntos y salidas anticipadas.
+- Los archivos de estado antiguos (sin usuarios ni puntos) se migran automáticamente: los nombres se recortan a 15 caracteres, se deduplican y se crean las fichas de usuario.
+- Si se reinicia el servidor, se recupera el estado, el temporizador sigue contando desde la hora de inicio original y la clasificación conserva todos los puntos.
+- Para dejar la app como nueva (incluida la clasificación): detén el servidor, borra `data/state.json` y vuelve a iniciar.
 - El nombre y el identificador anónimo del dispositivo se guardan en `localStorage` del navegador.
-- No hay cuentas, contraseñas ni base de datos. Está pensada para una red local de confianza.
+- No hay cuentas ni contraseñas. Está pensada para una red local de confianza.
 
 ## Configuración
 
@@ -175,13 +204,15 @@ npm test
 
 Las pruebas usan `node:test` (incluido en Node.js) y cubren:
 
-- Flujo completo de turnos, cola, prioridad, salida forzada, saltar turno y renombrado.
-- Validación de entradas y errores de la API.
-- Persistencia en disco y recuperación tras reiniciar, incluido un archivo corrupto.
-- SSE en tiempo real: estado, alarmas de 10/20/21 y cancelación de alarmas al salir o ser liberado.
+- Flujo completo de turnos, cola, prioridad, salida forzada, saltar turno, registro y renombrado.
+- Nombres únicos (sin distinguir mayúsculas, acentos ni espacios) y límite de 15 caracteres, incluidos emojis.
+- Puntuación con reloj simulado: 10 pts dentro del primer minuto, 7 pts a los 3 min 20 s, 1 pt a los 9 min 59 s, 0 pts a los 10 min; salidas forzadas sin puntos; clasificación, desempates y renombrado conservando puntos.
+- Validación de entradas, errores de la API y acciones que exigen registro.
+- Persistencia en disco de usuarios y puntos, recuperación tras reiniciar, archivo corrupto y migración de estados antiguos sin usuarios.
+- SSE en tiempo real: estado, clasificación, alarmas de 10/20/21 y cancelación de alarmas al salir o ser liberado.
 - Archivos estáticos, cabeceras y protección contra *path traversal*.
 
-Además, durante el desarrollo se verificó la interfaz real con Chromium/Playwright: varios usuarios simultáneos, vistas de escritorio y móvil (390 px y 320 px), toasts, diálogos, campanilla de turno, notificaciones con permiso y el motor de sonido con reloj de audio simulado (un pitido de 5 s a los 10 min, dos pitidos de 5 s separados 0,7 s a los 20 min, alarma continua a los 21 min y corte inmediato al marcar salida).
+Además, durante el desarrollo se verificó la interfaz real con Chromium/Playwright: varios usuarios simultáneos, registro con contador 15/15, rechazo de nombres duplicados, vista previa de puntos en vivo, toasts de puntuación, clasificación en escritorio y móvil (390 px y 320 px), vistas sin desbordes, recarga conservando nombre y puntos, campanilla de turno, notificaciones con permiso y el motor de sonido con reloj de audio simulado (un pitido de 5 s a los 10 min, dos pitidos de 5 s separados 0,7 s a los 20 min, alarma continua a los 21 min y corte inmediato al marcar salida).
 
 ## Estructura del proyecto
 
@@ -210,6 +241,8 @@ bano-libre/
 
 - **Sin login, con confianza en la red local.** Cualquiera conectado puede ocupar el baño, liberarlo o saltar un turno ausente; las acciones delicadas piden confirmación. No está pensada para exponerse directamente a internet.
 - **Una persona, un estado.** Quien ocupa el baño no puede estar a la vez en la cola, y una misma persona no se duplica en la lista.
+- **Puntos pensados para uso honesto.** No hay límite diario de usos: la clasificación premia salir pronto, pero alguien podría acumular puntos usando el baño muchas veces. Si se necesita un ranking anti-abuso, se puede añadir un límite de puntuación por franja horaria.
+- **Nombres ligados al dispositivo.** La identidad es el identificador anónimo del navegador, no una cuenta con contraseña. En una URL pública, alguien podría usar un nombre nuevo pero no suplantar uno existente sin los datos de ese navegador. Si se borra el almacenamiento local, el nombre anterior queda reservado en la clasificación.
 - **La cola no caduca sola.** Si alguien se va, puede salir de la lista o la cabeza puede saltarse manualmente. No se elimina a nadie automáticamente por cerrar la pestaña, porque los móviles desconectan en segundo plano con frecuencia.
 - **Los avisos requieren la pestaña abierta.** No hay notificaciones *push* con la app cerrada ni servidor externo; eso exigiría HTTPS y un service worker.
 - **La alarma continua es un tono alterno**, no un pitido plano infinito: resulta más audible y menos dañino para el oído, y se mantiene sonando sin parar hasta la salida.

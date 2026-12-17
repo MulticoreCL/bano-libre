@@ -86,6 +86,17 @@
       <path d="M6 20V6a2 2 0 0 1 2-2h3v16"/>
       <path d="M11 12h.01"/>
     </symbol>
+    <symbol id="i-star" viewBox="0 0 24 24">
+      <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+    </symbol>
+    <symbol id="i-trophy" viewBox="0 0 24 24">
+      <path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/>
+      <path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/>
+      <path d="M4 22h16"/>
+      <path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/>
+      <path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/>
+      <path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/>
+    </symbol>
   </svg>
 
   <header class="topbar">
@@ -161,6 +172,12 @@
             <span>20 min</span>
             <span>21+ min</span>
           </div>
+          <div class="hero-points" id="hero-points" hidden>
+            <span class="hero-points__icon" aria-hidden="true">
+              <svg class="icon icon--star"><use href="#i-star"></use></svg>
+            </span>
+            <span class="hero-points__text" id="hero-points-text"></span>
+          </div>
         </div>
 
         <div class="hero-actions" id="hero-actions"></div>
@@ -175,7 +192,7 @@
           <span class="threshold-state" data-state-label>En espera</span>
         </div>
         <h3 class="threshold-title">Primer aviso</h3>
-        <p class="threshold-desc">Un pitido de 5 segundos.</p>
+        <p class="threshold-desc">Un pitido de 5 segundos. Salir antes de los 10 min suma puntos.</p>
       </article>
 
       <article class="threshold-card" data-level="20">
@@ -195,6 +212,63 @@
         <h3 class="threshold-title">Alarma continua</h3>
         <p class="threshold-desc">Suena sin parar hasta que marques tu salida.</p>
       </article>
+    </section>
+
+    <section class="card leaderboard-card" aria-labelledby="leaderboard-title">
+      <div class="leaderboard-layout">
+        <div class="leaderboard-intro">
+          <p class="eyebrow eyebrow--gold">Clasificación global</p>
+          <h2 id="leaderboard-title">Mejores puntuaciones <span class="count-badge count-badge--gold" id="leaderboard-count" title="Usuarios registrados">0</span></h2>
+          <p class="leaderboard-desc">Cuanto antes salgas del baño, más puntos ganas. Cada salida voluntaria antes de los 10 minutos suma a tu marcador personal y sube tu puesto.</p>
+
+          <div class="points-rule">
+            <span class="points-rule__badge">
+              <svg class="icon icon--star" aria-hidden="true"><use href="#i-star"></use></svg>
+              +1 pt
+            </span>
+            <p>Empiezas con 10 pts por uso y pierdes 1 por cada minuto completo dentro del baño. Salir a los 7 min da 3 pts; a partir de los 10 min ya no puntúa.</p>
+          </div>
+
+          <div class="my-points" id="my-points" hidden>
+            <div class="my-points__item">
+              <span class="my-points__label">Tu puesto</span>
+              <strong class="my-points__value" id="my-rank">—</strong>
+            </div>
+            <div class="my-points__item">
+              <span class="my-points__label">Tus puntos</span>
+              <strong class="my-points__value my-points__value--accent" id="my-points-total">0 pts</strong>
+            </div>
+            <p class="my-points__detail" id="my-points-detail"></p>
+          </div>
+        </div>
+
+        <div class="leaderboard-panel">
+          <div class="leaderboard-table-wrap" id="leaderboard-table-wrap" hidden>
+            <table class="leaderboard-table">
+              <caption class="sr-only">Tabla global de usuarios mejor puntuados</caption>
+              <thead>
+                <tr>
+                  <th scope="col" class="col-rank">#</th>
+                  <th scope="col">Usuario</th>
+                  <th scope="col" class="col-exits">Anticipadas</th>
+                  <th scope="col" class="col-points">Puntos</th>
+                </tr>
+              </thead>
+              <tbody id="leaderboard-body"></tbody>
+            </table>
+          </div>
+
+          <div class="leaderboard-empty" id="leaderboard-empty">
+            <span class="leaderboard-empty__icon" aria-hidden="true">
+              <svg class="icon"><use href="#i-trophy"></use></svg>
+            </span>
+            <div>
+              <p class="leaderboard-empty__title">Todavía no hay puntuaciones</p>
+              <p class="leaderboard-empty__desc">Sé la primera persona en salir antes de los 10 minutos y estrena la tabla.</p>
+            </div>
+          </div>
+        </div>
+      </div>
     </section>
 
     <div class="lower-grid">
@@ -253,8 +327,8 @@
           <li class="step">
             <span class="step-num" aria-hidden="true">3</span>
             <div>
-              <h3>Sal y pasa el turno</h3>
-              <p>Pulsa «Salir del baño» al terminar. Se detienen las alarmas y pasa la siguiente persona.</p>
+              <h3>Sal y suma puntos</h3>
+              <p>Pulsa «Salir del baño» antes de 10 minutos: empiezas con 10 pts y pierdes 1 por cada minuto completo dentro. Se detienen las alarmas y pasa el turno.</p>
             </div>
           </li>
         </ol>
@@ -282,10 +356,13 @@
       </div>
       <p class="modal-eyebrow" id="name-dialog-eyebrow">Antes de empezar</p>
       <h2 id="name-dialog-title">¿Cómo te llamas?</h2>
-      <p class="modal-desc" id="name-dialog-desc">Lo mostraremos en la lista de espera para que todos sepan a quién le toca.</p>
+      <p class="modal-desc" id="name-dialog-desc">Lo mostraremos en la lista de espera para que todos sepan a quién le toca. Máximo 15 caracteres y sin repetir.</p>
 
-      <label class="field-label" for="name-input">Tu nombre</label>
-      <input class="text-input" id="name-input" name="name" type="text" maxlength="30" autocomplete="given-name" placeholder="Ej.: Ana, Luis, Sofía…" required>
+      <div class="field-label-row">
+        <label class="field-label" for="name-input">Tu nombre</label>
+        <span class="field-counter" id="name-counter" aria-hidden="true">0/15</span>
+      </div>
+      <input class="text-input" id="name-input" name="name" type="text" maxlength="15" autocomplete="given-name" placeholder="Ej.: Ana, Luis, Sofía…" required aria-describedby="name-error">
       <p class="field-error" id="name-error" role="alert" hidden></p>
 
       <div class="modal-actions">

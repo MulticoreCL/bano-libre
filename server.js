@@ -19,7 +19,9 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const DEFAULT_DATA_FILE = path.join(__dirname, 'data', 'state.json');
 const DEFAULT_PORT = 3000;
 const MAX_BODY_BYTES = 16 * 1024;
-const MAX_NAME_LENGTH = 30;
+const MAX_NAME_LENGTH = 15;
+const EARLY_EXIT_TARGET_MINUTES = 10;
+const POINTS_PER_MINUTE = 1;
 const CLIENT_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
 const HEARTBEAT_MS = 20_000;
 const SSE_RETRY_MS = 2_500;
@@ -50,15 +52,43 @@ class ApiError extends Error {
   }
 }
 
-function cleanName(raw) {
-  if (typeof raw !== 'string') return null;
-  const name = raw
+/** Limpia espacios y caracteres invisibles; no aplica todavía el límite de longitud. */
+function sanitizeNameBase(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/[\u200b-\u200d\ufeff]/g, '')
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function cleanName(raw) {
+  const name = sanitizeNameBase(raw);
   if (!name) return null;
   if (Array.from(name).length > MAX_NAME_LENGTH) return null;
   return name;
+}
+
+/**
+ * Clave para comparar nombres: sin distinguir mayúsculas, acentos ni espacios
+ * repetidos. «Ana», «ana» y «Ána» se consideran el mismo nombre.
+ */
+function nameKey(raw) {
+  return sanitizeNameBase(raw)
+    .normalize('NFKD')
+    .replace(/\p{Diacritic}/gu, '')
+    .toLowerCase();
+}
+
+/**
+ * Puntos por salir antes de los 10 minutos: se empieza con 10 puntos y se
+ * pierde 1 por cada minuto completo que se haya estado dentro del baño.
+ * Salir dentro del primer minuto da 10 pts; a los 7 min da 3 pts; a los 10, 0.
+ */
+function pointsForExit(elapsedMs) {
+  const ms = Number.isFinite(elapsedMs) ? Math.max(0, elapsedMs) : 0;
+  const minutesUsed = Math.floor(ms / 60_000);
+  return Math.max(0, EARLY_EXIT_TARGET_MINUTES - minutesUsed) * POINTS_PER_MINUTE;
 }
 
 function isClientId(value) {
@@ -89,10 +119,14 @@ function isPlainObject(value) {
 }
 
 function emptyState() {
-  return { occupant: null, queue: [] };
+  return { occupant: null, queue: [], users: [] };
 }
 
-/** Carga y sanea el estado guardado en disco. Si no existe o está roto, empieza limpio. */
+/**
+ * Carga y sanea el estado guardado en disco. Si no existe o está roto, empieza
+ * limpio. También migra archivos antiguos (sin usuarios ni puntos): los nombres
+ * se recortan a 15 caracteres, se deduplican y se crean sus fichas de usuario.
+ */
 function loadState(dataFile, now, logger) {
   if (!dataFile) return emptyState();
 
@@ -109,25 +143,76 @@ function loadState(dataFile, now, logger) {
   const state = emptyState();
   if (!isPlainObject(raw)) return state;
 
-  const seen = new Set();
+  const usersById = new Map();
+  const usedKeys = new Set();
+
+  function loadedName(rawName) {
+    const base = sanitizeNameBase(rawName);
+    if (!base) return null;
+    return Array.from(base).slice(0, MAX_NAME_LENGTH).join('').trim() || null;
+  }
+
+  function uniqueLoadedName(rawName) {
+    const base = loadedName(rawName);
+    if (!base) return null;
+    const baseChars = Array.from(base);
+    let candidate = base;
+    let suffixNumber = 2;
+    while (usedKeys.has(nameKey(candidate))) {
+      const suffix = ` ${suffixNumber}`;
+      const room = Math.max(1, MAX_NAME_LENGTH - Array.from(suffix).length);
+      candidate = `${baseChars.slice(0, room).join('').trim()}${suffix}`;
+      suffixNumber += 1;
+    }
+    usedKeys.add(nameKey(candidate));
+    return candidate;
+  }
+
+  function ensureUser(id, rawName, rawPoints, rawEarlyExits, rawCreatedAt, rawUpdatedAt) {
+    if (!isClientId(id)) return null;
+    if (usersById.has(id)) return usersById.get(id);
+    const name = uniqueLoadedName(rawName);
+    if (!name) return null;
+
+    const points = Number.isFinite(rawPoints) ? Math.max(0, Math.floor(rawPoints)) : 0;
+    const earlyExits = Number.isFinite(rawEarlyExits) ? Math.max(0, Math.floor(rawEarlyExits)) : 0;
+    const createdAt = Number.isFinite(rawCreatedAt) && rawCreatedAt > 0 ? rawCreatedAt : now();
+    const updatedAt = Number.isFinite(rawUpdatedAt) && rawUpdatedAt > 0 ? rawUpdatedAt : createdAt;
+
+    const user = { id, name, points, earlyExits, createdAt, updatedAt };
+    state.users.push(user);
+    usersById.set(id, user);
+    return user;
+  }
+
+  // 1. Fichas de usuario ya guardadas (con sus puntos).
+  if (Array.isArray(raw.users)) {
+    for (const item of raw.users) {
+      if (!isPlainObject(item)) continue;
+      ensureUser(item.id, item.name, item.points, item.earlyExits, item.createdAt, item.updatedAt);
+    }
+  }
+
+  // 2. Ocupante y cola activos; si no tenían ficha (estado antiguo), se crea.
+  const activeIds = new Set();
 
   const occ = raw.occupant;
   if (isPlainObject(occ) && isClientId(occ.id) && Number.isFinite(occ.startedAt) && occ.startedAt > 0) {
-    const name = cleanName(occ.name);
-    if (name) {
-      state.occupant = { id: occ.id, name, startedAt: occ.startedAt };
-      seen.add(occ.id);
+    const user = usersById.get(occ.id) || ensureUser(occ.id, occ.name, 0, 0, now(), now());
+    if (user) {
+      state.occupant = { id: occ.id, name: user.name, startedAt: occ.startedAt };
+      activeIds.add(occ.id);
     }
   }
 
   if (Array.isArray(raw.queue)) {
     for (const item of raw.queue) {
-      if (!isPlainObject(item) || !isClientId(item.id) || seen.has(item.id)) continue;
-      const name = cleanName(item.name);
-      if (!name) continue;
+      if (!isPlainObject(item) || !isClientId(item.id) || activeIds.has(item.id)) continue;
+      const user = usersById.get(item.id) || ensureUser(item.id, item.name, 0, 0, now(), now());
+      if (!user) continue;
       const joinedAt = Number.isFinite(item.joinedAt) && item.joinedAt > 0 ? item.joinedAt : now();
-      state.queue.push({ id: item.id, name, joinedAt });
-      seen.add(item.id);
+      state.queue.push({ id: item.id, name: user.name, joinedAt });
+      activeIds.add(item.id);
     }
   }
 
@@ -225,6 +310,40 @@ function createApp(options = {}) {
   let updatedAt = now();
   let closed = false;
 
+  function findUserById(id) {
+    return state.users.find((user) => user.id === id) || null;
+  }
+
+  /** Devuelve el usuario que ya usa esa clave de nombre (excluyendo opcionalmente a uno). */
+  function findNameOwner(key, exceptId = null) {
+    return state.users.find((user) => user.id !== exceptId && nameKey(user.name) === key) || null;
+  }
+
+  function requireRegistered(clientId) {
+    const user = findUserById(clientId);
+    if (!user) {
+      throw new ApiError(409, 'NOT_REGISTERED', 'Primero elige un nombre disponible.');
+    }
+    return user;
+  }
+
+  function buildLeaderboard() {
+    return [...state.users]
+      .sort(
+        (a, b) =>
+          b.points - a.points ||
+          b.earlyExits - a.earlyExits ||
+          a.name.localeCompare(b.name, 'es', { sensitivity: 'base' })
+      )
+      .map((user, index) => ({
+        rank: index + 1,
+        id: user.id,
+        name: user.name,
+        points: user.points,
+        earlyExits: user.earlyExits,
+      }));
+  }
+
   function publicState() {
     const occ = state.occupant;
     return {
@@ -242,13 +361,18 @@ function createApp(options = {}) {
         joinedAt: item.joinedAt,
       })),
       headId: !occ && state.queue.length > 0 ? state.queue[0].id : null,
+      leaderboard: buildLeaderboard(),
+      scoring: {
+        earlyExitTargetMinutes: EARLY_EXIT_TARGET_MINUTES,
+        pointsPerMinute: POINTS_PER_MINUTE,
+      },
     };
   }
 
   function persist() {
     if (!dataFile) return;
     const payload = JSON.stringify(
-      { version: 1, occupant: state.occupant, queue: state.queue },
+      { version: 2, occupant: state.occupant, queue: state.queue, users: state.users },
       null,
       2
     );
@@ -345,8 +469,52 @@ function createApp(options = {}) {
 
   // ---------------------------------------------------------------- acciones
 
+  /**
+   * Registra a un usuario nuevo o cambia su nombre. Los nombres son únicos a
+   * nivel global (comparando sin mayúsculas ni acentos) y conservan sus puntos
+   * al renombrarse. También actualiza su nombre en el baño y en la cola.
+   */
+  function registerClient(body) {
+    const clientId = requireClientId(body);
+    const name = requireName(body);
+    const key = nameKey(name);
+
+    const owner = findNameOwner(key, clientId);
+    if (owner) {
+      throw new ApiError(409, 'NAME_TAKEN', `El nombre «${owner.name}» ya está en uso. Elige otro.`);
+    }
+
+    let user = findUserById(clientId);
+    const created = !user;
+    let renamed = false;
+
+    if (!user) {
+      const timestamp = now();
+      user = { id: clientId, name, points: 0, earlyExits: 0, createdAt: timestamp, updatedAt: timestamp };
+      state.users.push(user);
+    } else if (user.name !== name) {
+      user.name = name;
+      user.updatedAt = now();
+      renamed = true;
+    }
+
+    if (state.occupant && state.occupant.id === clientId) state.occupant.name = user.name;
+    const queued = state.queue.find((item) => item.id === clientId);
+    if (queued) queued.name = user.name;
+
+    if (created || renamed) commit();
+
+    return {
+      registered: true,
+      created,
+      renamed,
+      user: { id: user.id, name: user.name, points: user.points, earlyExits: user.earlyExits },
+    };
+  }
+
   function occupy(body) {
     const clientId = requireClientId(body);
+    const user = requireRegistered(clientId);
     const current = state.occupant;
 
     if (current) {
@@ -356,7 +524,6 @@ function createApp(options = {}) {
       throw new ApiError(409, 'OCCUPIED', 'El baño está ocupado. Puedes unirte a la lista de espera.');
     }
 
-    const name = requireName(body);
     const head = state.queue[0];
 
     if (head && head.id !== clientId) {
@@ -370,14 +537,14 @@ function createApp(options = {}) {
       if (idx !== -1) state.queue.splice(idx, 1);
     }
 
-    state.occupant = { id: clientId, name, startedAt: now() };
+    state.occupant = { id: clientId, name: user.name, startedAt: now() };
     commit({ reschedule: true });
     return { occupied: true, already: false };
   }
 
   function joinQueue(body) {
     const clientId = requireClientId(body);
-    const name = requireName(body);
+    const user = requireRegistered(clientId);
 
     if (state.occupant && state.occupant.id === clientId) {
       throw new ApiError(409, 'ALREADY_OCCUPANT', 'Ya estás usando el baño.');
@@ -396,13 +563,14 @@ function createApp(options = {}) {
       );
     }
 
-    state.queue.push({ id: clientId, name, joinedAt: now() });
+    state.queue.push({ id: clientId, name: user.name, joinedAt: now() });
     commit();
     return { joined: true, already: false };
   }
 
   function leaveQueue(body) {
     const clientId = requireClientId(body);
+    requireRegistered(clientId);
     const idx = state.queue.findIndex((item) => item.id === clientId);
     if (idx === -1) return { left: false };
     state.queue.splice(idx, 1);
@@ -413,19 +581,48 @@ function createApp(options = {}) {
   function exitBathroom(body) {
     const clientId = requireClientId(body);
     const current = state.occupant;
-    if (!current) return { forced: false, alreadyFree: true };
 
-    // Cualquier persona de la red puede liberar el baño si el ocupante olvidó
-    // marcar su salida. El cliente del ocupante detiene sus alarmas al recibir
-    // el nuevo estado, venga de donde venga la liberación.
+    if (!current) {
+      const existing = findUserById(clientId);
+      return {
+        forced: false,
+        alreadyFree: true,
+        pointsEarned: 0,
+        totalPoints: existing ? existing.points : null,
+      };
+    }
+
+    const actor = requireRegistered(clientId);
     const forced = current.id !== clientId;
+    let pointsEarned = 0;
+    let elapsedMs = null;
+
+    if (!forced) {
+      // Salida voluntaria: puntúa según los minutos completos que falten para
+      // los 10 minutos. Las salidas forzadas por otra persona no dan puntos.
+      elapsedMs = Math.max(0, now() - current.startedAt);
+      pointsEarned = pointsForExit(elapsedMs);
+      if (pointsEarned > 0) {
+        actor.points += pointsEarned;
+        actor.earlyExits += 1;
+        actor.updatedAt = now();
+      }
+    }
+
     state.occupant = null;
     commit({ reschedule: true });
-    return { forced, alreadyFree: false };
+    return {
+      forced,
+      alreadyFree: false,
+      pointsEarned,
+      elapsedMs,
+      totalPoints: actor.points,
+    };
   }
 
   function skipHead(body) {
     const clientId = requireClientId(body);
+    requireRegistered(clientId);
 
     if (state.occupant) {
       throw new ApiError(
@@ -446,33 +643,13 @@ function createApp(options = {}) {
     return { skipped: true, skippedClient: { id: head.id, name: head.name } };
   }
 
-  function renameClient(body) {
-    const clientId = requireClientId(body);
-    const name = requireName(body);
-    let changed = false;
-
-    if (state.occupant && state.occupant.id === clientId) {
-      state.occupant.name = name;
-      changed = true;
-    }
-
-    const queued = state.queue.find((item) => item.id === clientId);
-    if (queued) {
-      queued.name = name;
-      changed = true;
-    }
-
-    if (changed) commit();
-    return { updated: changed };
-  }
-
   const actions = {
+    '/api/register': registerClient,
     '/api/occupy': occupy,
     '/api/queue': joinQueue,
     '/api/leave': leaveQueue,
     '/api/exit': exitBathroom,
     '/api/skip-head': skipHead,
-    '/api/rename': renameClient,
   };
 
   // -------------------------------------------------------------------- SSE
@@ -813,8 +990,13 @@ if (require.main === module) {
 module.exports = {
   ApiError,
   DEFAULT_THRESHOLDS,
+  EARLY_EXIT_TARGET_MINUTES,
+  MAX_NAME_LENGTH,
+  POINTS_PER_MINUTE,
   cleanName,
   createApp,
   getLanUrls,
+  nameKey,
+  pointsForExit,
   startServer,
 };

@@ -6,7 +6,15 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { startServer, cleanName, getLanUrls } = require('../server.js');
+const {
+  EARLY_EXIT_TARGET_MINUTES,
+  MAX_NAME_LENGTH,
+  startServer,
+  cleanName,
+  nameKey,
+  pointsForExit,
+  getLanUrls,
+} = require('../server.js');
 
 const silentLogger = { warn() {}, error() {}, info() {}, log() {} };
 
@@ -14,6 +22,8 @@ const A = 'client-aaaa-0001';
 const B = 'client-bbbb-0002';
 const C = 'client-cccc-0003';
 const D = 'client-dddd-0004';
+const E = 'client-eeee-0005';
+const F = 'client-ffff-0006';
 
 function tempDataFile() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bano-libre-'));
@@ -29,6 +39,7 @@ async function launch(t, options = {}) {
     dataFile,
     logger: silentLogger,
     thresholds: options.thresholds,
+    ...(options.now ? { now: options.now } : {}),
   });
   const base = `http://127.0.0.1:${handle.port}`;
   t.after(async () => {
@@ -56,6 +67,12 @@ async function post(base, pathname, body) {
 async function getState(base) {
   const response = await fetch(`${base}/api/state`);
   return { status: response.status, headers: response.headers, data: await response.json() };
+}
+
+async function register(base, clientId, name) {
+  const result = await post(base, '/api/register', { clientId, name });
+  assert.equal(result.status, 200, `registro de "${name}": ${JSON.stringify(result.data)}`);
+  return result;
 }
 
 async function openSse(base) {
@@ -128,23 +145,50 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ---------------------------------------------------------------------------
 
-test('utilidades: cleanName, ids y URLs de red', () => {
+test('utilidades: nombres, claves, puntos y URLs de red', () => {
+  assert.equal(MAX_NAME_LENGTH, 15);
+  assert.equal(EARLY_EXIT_TARGET_MINUTES, 10);
+
+  // cleanName: espacios, controles, longitud máxima de 15 caracteres
   assert.equal(cleanName('  Ana   María  '), 'Ana María');
   assert.equal(cleanName('Ana\nMaría\tLópez'), 'Ana María López');
+  assert.equal(cleanName('A\u200bna'), 'Ana');
   assert.equal(cleanName('   '), null);
+  assert.equal(cleanName('\u200b\u200c'), null);
   assert.equal(cleanName(123), null);
   assert.equal(cleanName(null), null);
-  assert.equal(cleanName('a'.repeat(30)), 'a'.repeat(30));
-  assert.equal(cleanName('a'.repeat(31)), null);
-  assert.equal(cleanName('😀'.repeat(30)), '😀'.repeat(30));
-  assert.equal(cleanName('😀'.repeat(31)), null);
+  assert.equal(cleanName('a'.repeat(15)), 'a'.repeat(15));
+  assert.equal(cleanName('a'.repeat(16)), null);
+  assert.equal(cleanName('😀'.repeat(15)), '😀'.repeat(15));
+  assert.equal(cleanName('😀'.repeat(16)), null);
+  assert.equal(cleanName('  Ana   María   López  '), 'Ana María López');
+
+  // nameKey: sin mayúsculas, acentos ni espacios extra
+  assert.equal(nameKey('  Ána '), 'ana');
+  assert.equal(nameKey('ANA'), 'ana');
+  assert.equal(nameKey('José'), nameKey('Jose'));
+  assert.equal(nameKey('Peña'), nameKey('PENA'));
+  assert.notEqual(nameKey('Ana'), nameKey('Ana 2'));
+
+  // Puntos: 10 puntos menos 1 por cada minuto completo dentro del baño
+  assert.equal(pointsForExit(0), 10);
+  assert.equal(pointsForExit(1), 10);
+  assert.equal(pointsForExit(59_999), 10);
+  assert.equal(pointsForExit(60_000), 9);
+  assert.equal(pointsForExit(7 * 60_000), 3);
+  assert.equal(pointsForExit(7 * 60_000 + 59_999), 3);
+  assert.equal(pointsForExit(9 * 60_000 + 59_999), 1);
+  assert.equal(pointsForExit(10 * 60_000), 0);
+  assert.equal(pointsForExit(15 * 60_000), 0);
+  assert.equal(pointsForExit(-500), 10);
+  assert.equal(pointsForExit(Number.NaN), 10);
 
   const urls = getLanUrls(4321);
   assert.ok(Array.isArray(urls));
   for (const url of urls) assert.match(url, /^http:\/\/\d+\.\d+\.\d+\.\d+:4321$/);
 });
 
-test('flujo completo de turnos, cola y prioridad', async (t) => {
+test('flujo completo de turnos, cola, prioridad y registro', async (t) => {
   const { base } = await launch(t);
 
   // Estado inicial
@@ -155,17 +199,29 @@ test('flujo completo de turnos, cola y prioridad', async (t) => {
   assert.equal(initial.data.bathroom.occupant, null);
   assert.deepEqual(initial.data.queue, []);
   assert.equal(initial.data.headId, null);
+  assert.deepEqual(initial.data.leaderboard, []);
+  assert.deepEqual(initial.data.scoring, { earlyExitTargetMinutes: 10, pointsPerMinute: 1 });
   assert.equal(typeof initial.data.instanceId, 'string');
   assert.ok(initial.data.instanceId.length > 8);
   assert.ok(Number.isFinite(initial.data.serverNow));
 
+  // Los nombres se registran una vez y se normalizan
+  const regA = await register(base, A, '  Ana   María ');
+  assert.equal(regA.data.registered, true);
+  assert.equal(regA.data.created, true);
+  assert.equal(regA.data.user.name, 'Ana María');
+  assert.equal(regA.data.user.points, 0);
+  assert.equal(regA.data.state.leaderboard[0].name, 'Ana María');
+  await register(base, B, 'Beto');
+  await register(base, C, 'Carla');
+
   // No se puede hacer fila si el baño está libre y no hay nadie esperando
-  const joinWhenFree = await post(base, '/api/queue', { clientId: B, name: 'Beto' });
+  const joinWhenFree = await post(base, '/api/queue', { clientId: B });
   assert.equal(joinWhenFree.status, 409);
   assert.equal(joinWhenFree.data.code, 'BATHROOM_FREE');
 
-  // A ocupa el baño; el nombre se normaliza
-  const occA = await post(base, '/api/occupy', { clientId: A, name: '  Ana   María ' });
+  // A ocupa el baño; el nombre viene de su registro
+  const occA = await post(base, '/api/occupy', { clientId: A, name: 'Nombre ignorado' });
   assert.equal(occA.status, 200);
   assert.equal(occA.data.ok, true);
   assert.equal(occA.data.occupied, true);
@@ -175,28 +231,28 @@ test('flujo completo de turnos, cola y prioridad', async (t) => {
   assert.equal(occA.data.state.bathroom.occupant.name, 'Ana María');
   const startedAtA = occA.data.state.bathroom.occupant.startedAt;
   assert.ok(Number.isFinite(startedAtA));
-  assert.equal(occA.data.state.revision, 1);
+  const revisionOccupied = occA.data.state.revision;
 
   // Ocupar de nuevo es idempotente y no reinicia el temporizador
-  const occAgain = await post(base, '/api/occupy', { clientId: A, name: 'Otro nombre' });
+  const occAgain = await post(base, '/api/occupy', { clientId: A });
   assert.equal(occAgain.status, 200);
   assert.equal(occAgain.data.already, true);
   assert.equal(occAgain.data.state.bathroom.occupant.startedAt, startedAtA);
   assert.equal(occAgain.data.state.bathroom.occupant.name, 'Ana María');
-  assert.equal(occAgain.data.state.revision, 1);
+  assert.equal(occAgain.data.state.revision, revisionOccupied);
 
   // Otro usuario no puede ocupar un baño ocupado
-  const occB = await post(base, '/api/occupy', { clientId: B, name: 'Beto' });
+  const occB = await post(base, '/api/occupy', { clientId: B });
   assert.equal(occB.status, 409);
   assert.equal(occB.data.code, 'OCCUPIED');
 
   // El ocupante no puede unirse a la cola
-  const joinA = await post(base, '/api/queue', { clientId: A, name: 'Ana María' });
+  const joinA = await post(base, '/api/queue', { clientId: A });
   assert.equal(joinA.status, 409);
   assert.equal(joinA.data.code, 'ALREADY_OCCUPANT');
 
   // B y C hacen fila; repetir no duplica
-  const joinB = await post(base, '/api/queue', { clientId: B, name: 'Beto' });
+  const joinB = await post(base, '/api/queue', { clientId: B });
   assert.equal(joinB.status, 200);
   assert.equal(joinB.data.joined, true);
   assert.equal(joinB.data.already, false);
@@ -205,13 +261,13 @@ test('flujo completo de turnos, cola y prioridad', async (t) => {
     [B]
   );
 
-  const joinBAgain = await post(base, '/api/queue', { clientId: B, name: 'Beto' });
+  const joinBAgain = await post(base, '/api/queue', { clientId: B });
   assert.equal(joinBAgain.status, 200);
   assert.equal(joinBAgain.data.already, true);
   assert.equal(joinBAgain.data.state.queue.length, 1);
   assert.equal(joinBAgain.data.state.revision, joinB.data.state.revision);
 
-  const joinC = await post(base, '/api/queue', { clientId: C, name: 'Carla' });
+  const joinC = await post(base, '/api/queue', { clientId: C });
   assert.equal(joinC.status, 200);
   assert.deepEqual(
     joinC.data.state.queue.map((p) => p.id),
@@ -223,20 +279,30 @@ test('flujo completo de turnos, cola y prioridad', async (t) => {
   assert.equal(exitA.status, 200);
   assert.equal(exitA.data.forced, false);
   assert.equal(exitA.data.alreadyFree, false);
+  assert.equal(exitA.data.pointsEarned, 10, 'Salir dentro del primer minuto da 10 puntos');
+  assert.equal(exitA.data.totalPoints, 10);
   assert.equal(exitA.data.state.bathroom.occupied, false);
   assert.equal(exitA.data.state.headId, B);
   assert.deepEqual(
     exitA.data.state.queue.map((p) => p.id),
     [B, C]
   );
+  assert.deepEqual(
+    exitA.data.state.leaderboard.map((u) => [u.rank, u.name, u.points, u.earlyExits]),
+    [
+      [1, 'Ana María', 10, 1],
+      [2, 'Beto', 0, 0],
+      [3, 'Carla', 0, 0],
+    ]
+  );
 
   // C no puede saltarse el turno de B
-  const occC = await post(base, '/api/occupy', { clientId: C, name: 'Carla' });
+  const occC = await post(base, '/api/occupy', { clientId: C });
   assert.equal(occC.status, 409);
   assert.equal(occC.data.code, 'NOT_YOUR_TURN');
 
   // B entra desde la cabecera de la cola
-  const occB2 = await post(base, '/api/occupy', { clientId: B, name: 'Beto' });
+  const occB2 = await post(base, '/api/occupy', { clientId: B });
   assert.equal(occB2.status, 200);
   assert.equal(occB2.data.state.bathroom.occupant.id, B);
   assert.deepEqual(
@@ -251,7 +317,18 @@ test('flujo completo de turnos, cola y prioridad', async (t) => {
 
   // B sale; baño libre con C como cabeza
   const exitB = await post(base, '/api/exit', { clientId: B });
+  assert.equal(exitB.data.forced, false);
+  assert.equal(exitB.data.pointsEarned, 10);
   assert.equal(exitB.data.state.headId, C);
+  // Empate a 10 pts y 1 salida anticipada: el desempate alfabético deja a Ana primero
+  assert.deepEqual(
+    exitB.data.state.leaderboard.map((u) => [u.rank, u.name, u.points, u.earlyExits]),
+    [
+      [1, 'Ana María', 10, 1],
+      [2, 'Beto', 10, 1],
+      [3, 'Carla', 0, 0],
+    ]
+  );
 
   // La cabeza no puede saltarse a sí misma
   const skipSelf = await post(base, '/api/skip-head', { clientId: C });
@@ -259,7 +336,7 @@ test('flujo completo de turnos, cola y prioridad', async (t) => {
   assert.equal(skipSelf.data.code, 'CANNOT_SKIP_SELF');
 
   // A se une detrás de C aunque el baño esté libre (hay cola)
-  const joinA2 = await post(base, '/api/queue', { clientId: A, name: 'Ana María' });
+  const joinA2 = await post(base, '/api/queue', { clientId: A });
   assert.equal(joinA2.status, 200);
   assert.deepEqual(
     joinA2.data.state.queue.map((p) => p.id),
@@ -278,67 +355,290 @@ test('flujo completo de turnos, cola y prioridad', async (t) => {
   assert.equal(skipC.data.state.headId, A);
 
   // A entra y luego sale: todo queda vacío y libre
-  const occA2 = await post(base, '/api/occupy', { clientId: A, name: 'Ana María' });
+  const occA2 = await post(base, '/api/occupy', { clientId: A });
   assert.equal(occA2.status, 200);
   assert.equal(occA2.data.state.bathroom.occupant.id, A);
   assert.deepEqual(occA2.data.state.queue, []);
 
   const exitA2 = await post(base, '/api/exit', { clientId: A });
+  assert.equal(exitA2.data.pointsEarned, 10);
+  assert.equal(exitA2.data.totalPoints, 20);
   assert.equal(exitA2.data.state.bathroom.occupied, false);
   assert.equal(exitA2.data.state.headId, null);
+  assert.equal(exitA2.data.state.leaderboard[0].name, 'Ana María');
+  assert.equal(exitA2.data.state.leaderboard[0].points, 20);
 
   // Salir sin baño ocupado es idempotente
   const exitAgain = await post(base, '/api/exit', { clientId: A });
   assert.equal(exitAgain.status, 200);
   assert.equal(exitAgain.data.alreadyFree, true);
   assert.equal(exitAgain.data.forced, false);
+  assert.equal(exitAgain.data.pointsEarned, 0);
 });
 
-test('salida forzada, renombrado y validaciones de la API', async (t) => {
+test('nombres únicos (sin distinguir mayúsculas ni acentos) y máximo 15 caracteres', async (t) => {
   const { base } = await launch(t);
 
-  await post(base, '/api/occupy', { clientId: A, name: 'Ana' });
-  await post(base, '/api/queue', { clientId: B, name: 'Beto' });
-  await post(base, '/api/queue', { clientId: C, name: 'Carla' });
+  // Registro y nombre duplicado
+  await register(base, A, 'Ana');
+  for (const duplicate of ['Ana', '  ana ', 'ANA', 'Ána']) {
+    const result = await post(base, '/api/register', { clientId: B, name: duplicate });
+    assert.equal(result.status, 409, `"${duplicate}" debe rechazarse`);
+    assert.equal(result.data.code, 'NAME_TAKEN');
+    assert.match(result.data.error, /ya está en uso/);
+  }
+  let state = (await getState(base)).data;
+  assert.equal(state.leaderboard.length, 1, 'Los intentos rechazados no crean usuarios');
 
-  // Cualquier cliente puede liberar el baño si el ocupante olvidó salir
+  // Un nombre distinto sí se acepta
+  const regB = await register(base, B, 'Ana 2');
+  assert.equal(regB.data.created, true);
+  assert.equal(regB.data.user.name, 'Ana 2');
+  state = regB.data.state;
+  assert.deepEqual(
+    state.leaderboard.map((u) => [u.rank, u.name, u.points]),
+    [
+      [1, 'Ana', 0],
+      [2, 'Ana 2', 0],
+    ]
+  );
+
+  // No se puede robar el nombre de otro usuario al renombrarse
+  const steal = await post(base, '/api/register', { clientId: A, name: 'Ana 2' });
+  assert.equal(steal.status, 409);
+  assert.equal(steal.data.code, 'NAME_TAKEN');
+
+  // Registrarse con el mismo nombre es idempotente y no crea otro usuario
+  const same = await register(base, A, 'Ana');
+  assert.equal(same.data.created, false);
+  assert.equal(same.data.renamed, false);
+  assert.equal(same.data.state.leaderboard.length, 2);
+
+  // Cambiar solo mayúsculas del propio nombre sí se permite
+  const caps = await register(base, A, 'ANA');
+  assert.equal(caps.data.renamed, true);
+  assert.equal(caps.data.user.name, 'ANA');
+  assert.equal(caps.data.state.leaderboard.find((u) => u.id === A).name, 'ANA');
+
+  // Límite de 15 caracteres (contando puntos de código Unicode)
+  const tooLong = await post(base, '/api/register', { clientId: C, name: 'a'.repeat(16) });
+  assert.equal(tooLong.status, 400);
+  assert.equal(tooLong.data.code, 'INVALID_NAME');
+  assert.match(tooLong.data.error, /15 caracteres/);
+
+  const exact = await register(base, C, 'a'.repeat(15));
+  assert.equal(exact.data.user.name, 'a'.repeat(15));
+
+  const emojiTooLong = await post(base, '/api/register', { clientId: E, name: '😀'.repeat(16) });
+  assert.equal(emojiTooLong.status, 400);
+  assert.equal(emojiTooLong.data.code, 'INVALID_NAME');
+  const emojiExact = await register(base, E, '😀'.repeat(15));
+  assert.equal(emojiExact.data.user.name, '😀'.repeat(15));
+
+  const blank = await post(base, '/api/register', { clientId: F, name: ' \u200b ' });
+  assert.equal(blank.status, 400);
+  assert.equal(blank.data.code, 'INVALID_NAME');
+
+  // Un cliente sin registrar no puede realizar acciones
+  for (const [pathname, body] of [
+    ['/api/occupy', { clientId: F }],
+    ['/api/queue', { clientId: F }],
+    ['/api/leave', { clientId: F }],
+    ['/api/skip-head', { clientId: F }],
+  ]) {
+    const result = await post(base, pathname, body);
+    assert.equal(result.status, 409, `${pathname} debe exigir registro`);
+    assert.equal(result.data.code, 'NOT_REGISTERED');
+  }
+
+  const invalidId = await post(base, '/api/register', { clientId: 'corto', name: 'Nadie' });
+  assert.equal(invalidId.status, 400);
+  assert.equal(invalidId.data.code, 'INVALID_CLIENT');
+});
+
+test('puntos por salir antes de 10 min, clasificación global y renombrado', async (t) => {
+  let clock = 1_000_000;
+  const advance = (ms) => {
+    clock += ms;
+  };
+  const { base } = await launch(t, { now: () => clock });
+
+  await register(base, A, 'Ana');
+  await register(base, B, 'Beto');
+  await register(base, C, 'Carla');
+
+  // A: 3 min 20 s dentro -> 10 - 3 = 7 pts
+  await post(base, '/api/occupy', { clientId: A });
+  advance(3 * 60_000 + 20_000);
+  let exit = await post(base, '/api/exit', { clientId: A });
+  assert.equal(exit.data.forced, false);
+  assert.equal(exit.data.elapsedMs, 3 * 60_000 + 20_000);
+  assert.equal(exit.data.pointsEarned, 7);
+  assert.equal(exit.data.totalPoints, 7);
+  let board = exit.data.state.leaderboard;
+  assert.deepEqual(
+    board.map((u) => [u.rank, u.name, u.points, u.earlyExits]),
+    [
+      [1, 'Ana', 7, 1],
+      [2, 'Beto', 0, 0],
+      [3, 'Carla', 0, 0],
+    ]
+  );
+
+  // B: sale dentro del primer minuto (59 s) -> 10 pts
+  await post(base, '/api/occupy', { clientId: B });
+  advance(59_000);
+  exit = await post(base, '/api/exit', { clientId: B });
+  assert.equal(exit.data.elapsedMs, 59_000);
+  assert.equal(exit.data.pointsEarned, 10);
+  assert.equal(exit.data.totalPoints, 10);
+  board = exit.data.state.leaderboard;
+  assert.deepEqual(
+    board.map((u) => [u.name, u.points]),
+    [
+      ['Beto', 10],
+      ['Ana', 7],
+      ['Carla', 0],
+    ]
+  );
+
+  // A: exactamente 10 minutos -> 0 pts y no suma salida anticipada
+  await post(base, '/api/occupy', { clientId: A });
+  advance(10 * 60_000);
+  exit = await post(base, '/api/exit', { clientId: A });
+  assert.equal(exit.data.elapsedMs, 10 * 60_000);
+  assert.equal(exit.data.pointsEarned, 0);
+  assert.equal(exit.data.totalPoints, 7);
+  let anaRow = exit.data.state.leaderboard.find((u) => u.id === A);
+  assert.deepEqual([anaRow.points, anaRow.earlyExits], [7, 1]);
+
+  // A: 9 min 59,999 s -> 1 pt (aún le queda 1 punto por debajo de 10 min)
+  await post(base, '/api/occupy', { clientId: A });
+  advance(9 * 60_000 + 59_999);
+  exit = await post(base, '/api/exit', { clientId: A });
+  assert.equal(exit.data.pointsEarned, 1);
+  assert.equal(exit.data.totalPoints, 8);
+  anaRow = exit.data.state.leaderboard.find((u) => u.id === A);
+  assert.deepEqual([anaRow.points, anaRow.earlyExits], [8, 2]);
+
+  // Salida forzada: no puntúa ni al ocupante ni a quien libera el baño
+  await post(base, '/api/occupy', { clientId: A });
+  advance(30_000);
+  exit = await post(base, '/api/exit', { clientId: B });
+  assert.equal(exit.data.forced, true);
+  assert.equal(exit.data.pointsEarned, 0);
+  assert.equal(exit.data.totalPoints, 10, 'Beto conserva sus 10 puntos');
+  anaRow = exit.data.state.leaderboard.find((u) => u.id === A);
+  assert.deepEqual([anaRow.points, anaRow.earlyExits], [8, 2], 'Ana no suma nada en una salida forzada');
+
+  // C: dos usos puntuados (10 + 1) lo colocan líder con 11 pts
+  await post(base, '/api/occupy', { clientId: C });
+  advance(30_000);
+  exit = await post(base, '/api/exit', { clientId: C });
+  assert.equal(exit.data.pointsEarned, 10);
+  assert.equal(exit.data.totalPoints, 10);
+  await post(base, '/api/occupy', { clientId: C });
+  advance(9 * 60_000 + 50_000);
+  exit = await post(base, '/api/exit', { clientId: C });
+  assert.equal(exit.data.pointsEarned, 1);
+  assert.equal(exit.data.totalPoints, 11);
+  board = exit.data.state.leaderboard;
+  assert.deepEqual(
+    board.map((u) => [u.rank, u.id, u.name, u.points, u.earlyExits]),
+    [
+      [1, C, 'Carla', 11, 2],
+      [2, B, 'Beto', 10, 1],
+      [3, A, 'Ana', 8, 2],
+    ]
+  );
+
+  // Renombrar conserva los puntos y actualiza la clasificación
+  const renamed = await register(base, C, 'Carla R.');
+  assert.equal(renamed.data.renamed, true);
+  assert.equal(renamed.data.user.points, 11);
+  assert.equal(renamed.data.state.leaderboard[0].name, 'Carla R.');
+  assert.equal(renamed.data.state.leaderboard[0].points, 11);
+
+  // El nombre se sincroniza en el baño y en la cola sin perder puntos
+  await post(base, '/api/occupy', { clientId: C });
+  await post(base, '/api/queue', { clientId: A });
+  const renameOccupant = await register(base, C, 'Carla Jefa');
+  assert.equal(renameOccupant.data.state.bathroom.occupant.name, 'Carla Jefa');
+  assert.equal(renameOccupant.data.state.leaderboard[0].name, 'Carla Jefa');
+  assert.equal(renameOccupant.data.state.leaderboard[0].points, 11);
+  const renameQueued = await register(base, A, 'Ana María');
+  assert.equal(renameQueued.data.state.queue[0].name, 'Ana María');
+  assert.equal(renameQueued.data.state.leaderboard.find((u) => u.id === A).points, 8);
+  assert.equal(renameQueued.data.state.leaderboard.find((u) => u.id === A).name, 'Ana María');
+
+  // La salida de Carla desde el baño suma sus puntos otra vez (10 más)
+  exit = await post(base, '/api/exit', { clientId: C });
+  assert.equal(exit.data.pointsEarned, 10);
+  assert.equal(exit.data.totalPoints, 21);
+  assert.equal(exit.data.state.leaderboard[0].points, 21);
+  assert.equal(exit.data.state.leaderboard[0].earlyExits, 3);
+});
+
+test('salida forzada, validaciones de la API y errores', async (t) => {
+  const { base } = await launch(t);
+
+  await register(base, A, 'Ana');
+  await register(base, B, 'Beto');
+  await register(base, C, 'Carla');
+
+  await post(base, '/api/occupy', { clientId: A });
+  await post(base, '/api/queue', { clientId: B });
+  await post(base, '/api/queue', { clientId: C });
+
+  // Cualquier cliente registrado puede liberar el baño si el ocupante olvidó salir
   const forced = await post(base, '/api/exit', { clientId: C });
   assert.equal(forced.status, 200);
   assert.equal(forced.data.forced, true);
   assert.equal(forced.data.alreadyFree, false);
+  assert.equal(forced.data.pointsEarned, 0);
   assert.equal(forced.data.state.bathroom.occupied, false);
   assert.equal(forced.data.state.headId, B);
   assert.deepEqual(
     forced.data.state.queue.map((p) => p.id),
     [B, C]
   );
+  assert.equal(forced.data.state.leaderboard.every((u) => u.points === 0), true);
 
   // Renombrar a alguien de la cola
-  const renamed = await post(base, '/api/rename', { clientId: B, name: '  Bruno   X ' });
-  assert.equal(renamed.status, 200);
-  assert.equal(renamed.data.updated, true);
+  const renamed = await register(base, B, '  Bruno   X ');
+  assert.equal(renamed.data.renamed, true);
+  assert.equal(renamed.data.user.name, 'Bruno X');
   assert.equal(renamed.data.state.queue[0].name, 'Bruno X');
 
-  // Renombrar a alguien que no está en la cola ni ocupa el baño
-  const renamedNobody = await post(base, '/api/rename', { clientId: D, name: 'Dani' });
-  assert.equal(renamedNobody.status, 200);
-  assert.equal(renamedNobody.data.updated, false);
+  // Registrar a un usuario nuevo (D) no altera la cola
+  const regD = await register(base, D, 'Dani');
+  assert.equal(regD.data.created, true);
+  assert.equal(regD.data.state.leaderboard.length, 4);
+  assert.deepEqual(
+    regD.data.state.queue.map((p) => p.id),
+    [B, C]
+  );
 
   // Renombrar al ocupante
-  const bOccupies = await post(base, '/api/occupy', { clientId: B, name: 'Bruno X' });
+  const bOccupies = await post(base, '/api/occupy', { clientId: B });
   assert.equal(bOccupies.status, 200);
-  const renamedOcc = await post(base, '/api/rename', { clientId: B, name: 'Bruno' });
-  assert.equal(renamedOcc.data.updated, true);
+  const renamedOcc = await register(base, B, 'Bruno');
+  assert.equal(renamedOcc.data.renamed, true);
   assert.equal(renamedOcc.data.state.bathroom.occupant.name, 'Bruno');
+  assert.equal(renamedOcc.data.state.leaderboard.find((u) => u.id === B).name, 'Bruno');
 
   // --- Validaciones ---
-  const badNameEmpty = await post(base, '/api/queue', { clientId: D, name: '   ' });
+  const badNameEmpty = await post(base, '/api/register', { clientId: E, name: '   ' });
   assert.equal(badNameEmpty.status, 400);
   assert.equal(badNameEmpty.data.code, 'INVALID_NAME');
 
-  const badNameLong = await post(base, '/api/queue', { clientId: D, name: 'x'.repeat(31) });
+  const badNameLong = await post(base, '/api/register', { clientId: E, name: 'x'.repeat(16) });
   assert.equal(badNameLong.status, 400);
   assert.equal(badNameLong.data.code, 'INVALID_NAME');
+
+  const nameTaken = await post(base, '/api/register', { clientId: D, name: 'Bruno' });
+  assert.equal(nameTaken.status, 409);
+  assert.equal(nameTaken.data.code, 'NAME_TAKEN');
 
   const badId = await post(base, '/api/exit', { clientId: 'corto' });
   assert.equal(badId.status, 400);
@@ -364,6 +664,9 @@ test('salida forzada, renombrado y validaciones de la API', async (t) => {
   assert.equal(unknownApi.status, 404);
   assert.equal(unknownApi.data.code, 'NOT_FOUND');
 
+  const oldRename = await post(base, '/api/rename', { clientId: B, name: 'Otro' });
+  assert.equal(oldRename.status, 404, 'La API antigua de renombrado se sustituyó por /api/register');
+
   const wrongMethod = await fetch(`${base}/api/occupy`);
   assert.equal(wrongMethod.status, 405);
   assert.equal(wrongMethod.headers.get('allow'), 'GET, POST');
@@ -373,38 +676,62 @@ test('salida forzada, renombrado y validaciones de la API', async (t) => {
   assert.equal(wrongMethodState.status, 405);
   assert.equal(wrongMethodState.data.code, 'METHOD_NOT_ALLOWED');
 
-  // Un nombre con HTML se guarda como texto plano (el cliente usa textContent)
-  const htmlName = await post(base, '/api/queue', { clientId: D, name: '<b>Dani</b>' });
-  assert.equal(htmlName.status, 200);
+  // D hace fila detrás de C y luego se renombra con HTML: se guarda como texto plano
+  const joinD = await post(base, '/api/queue', { clientId: D });
+  assert.equal(joinD.status, 200);
+  assert.deepEqual(
+    joinD.data.state.queue.map((p) => [p.id, p.name]),
+    [
+      [C, 'Carla'],
+      [D, 'Dani'],
+    ]
+  );
+  const htmlName = await register(base, D, '<b>Dani</b>');
+  assert.equal(htmlName.data.renamed, true);
   assert.equal(htmlName.data.state.queue.find((p) => p.id === D).name, '<b>Dani</b>');
 
-  // La lista sigue siendo válida tras todas las validaciones
   const finalState = await getState(base);
   assert.equal(finalState.data.bathroom.occupant.id, B);
+  assert.equal(finalState.data.bathroom.occupant.name, 'Bruno');
   assert.deepEqual(
     finalState.data.queue.map((p) => p.id),
     [C, D]
   );
 });
 
-test('persistencia en disco y recuperación tras reiniciar', async (t) => {
+test('persistencia en disco, puntos y recuperación tras reiniciar', async (t) => {
   const { dir, dataFile } = tempDataFile();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
   const first = await launch(t, { dataFile });
-  await post(first.base, '/api/occupy', { clientId: A, name: 'Ana' });
+  await register(first.base, A, 'Ana');
+  await register(first.base, B, 'Beto');
+  await register(first.base, C, 'Carla');
+
+  // Ana gana 10 puntos en un uso rápido y luego vuelve a ocupar el baño
+  await post(first.base, '/api/occupy', { clientId: A });
+  const quickExit = await post(first.base, '/api/exit', { clientId: A });
+  assert.equal(quickExit.data.pointsEarned, 10);
+  assert.equal(quickExit.data.totalPoints, 10);
+
+  await post(first.base, '/api/occupy', { clientId: A });
   const stateBefore = (await getState(first.base)).data;
   const startedAt = stateBefore.bathroom.occupant.startedAt;
-  await post(first.base, '/api/queue', { clientId: B, name: 'Beto' });
-  await post(first.base, '/api/queue', { clientId: C, name: 'Carla' });
+  await post(first.base, '/api/queue', { clientId: B });
+  await post(first.base, '/api/queue', { clientId: C });
 
   const saved = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
-  assert.equal(saved.version, 1);
+  assert.equal(saved.version, 2);
   assert.equal(saved.occupant.id, A);
   assert.deepEqual(
     saved.queue.map((p) => p.id),
     [B, C]
   );
+  assert.equal(saved.users.length, 3);
+  const savedAna = saved.users.find((u) => u.id === A);
+  assert.equal(savedAna.points, 10);
+  assert.equal(savedAna.earlyExits, 1);
+  assert.equal(savedAna.name, 'Ana');
 
   const oldInstanceId = stateBefore.instanceId;
   await first.handle.close();
@@ -422,15 +749,26 @@ test('persistencia en disco y recuperación tras reiniciar', async (t) => {
     [B, C]
   );
   assert.equal(restored.data.headId, null);
+  assert.deepEqual(
+    restored.data.leaderboard.map((u) => [u.rank, u.name, u.points, u.earlyExits]),
+    [
+      [1, 'Ana', 10, 1],
+      [2, 'Beto', 0, 0],
+      [3, 'Carla', 0, 0],
+    ]
+  );
 
-  // El estado restaurado sigue gobernando las acciones
-  const blocked = await post(second.base, '/api/occupy', { clientId: B, name: 'Beto' });
+  // El estado restaurado sigue gobernando las acciones y los puntos se conservan
+  const blocked = await post(second.base, '/api/occupy', { clientId: B });
   assert.equal(blocked.status, 409);
   assert.equal(blocked.data.code, 'OCCUPIED');
 
   const exitA = await post(second.base, '/api/exit', { clientId: A });
+  assert.equal(exitA.data.pointsEarned, 10);
+  assert.equal(exitA.data.totalPoints, 20);
   assert.equal(exitA.data.state.headId, B);
-  const occB = await post(second.base, '/api/occupy', { clientId: B, name: 'Beto' });
+  assert.equal(exitA.data.state.leaderboard[0].points, 20);
+  const occB = await post(second.base, '/api/occupy', { clientId: B });
   assert.equal(occB.status, 200);
   assert.equal(occB.data.state.bathroom.occupant.id, B);
   assert.deepEqual(
@@ -445,6 +783,8 @@ test('persistencia en disco y recuperación tras reiniciar', async (t) => {
     savedAgain.queue.map((p) => p.id),
     [C]
   );
+  assert.equal(savedAgain.users.find((u) => u.id === A).points, 20);
+  assert.equal(savedAgain.users.find((u) => u.id === A).earlyExits, 2);
 
   // Un archivo corrupto no impide arrancar: se empieza limpio
   fs.writeFileSync(dataFile, '{ esto no es json', 'utf8');
@@ -452,7 +792,62 @@ test('persistencia en disco y recuperación tras reiniciar', async (t) => {
   const fresh = await getState(third.base);
   assert.equal(fresh.data.bathroom.occupied, false);
   assert.deepEqual(fresh.data.queue, []);
+  assert.deepEqual(fresh.data.leaderboard, []);
   await third.handle.close();
+});
+
+test('migración de un estado antiguo sin usuarios ni puntos', async (t) => {
+  const { dir, dataFile } = tempDataFile();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const longName = 'Un Nombre Demasiado Largo Para Quince';
+  const timestamp = Date.now();
+  fs.writeFileSync(
+    dataFile,
+    JSON.stringify({
+      version: 1,
+      occupant: { id: A, name: longName, startedAt: timestamp - 5_000 },
+      queue: [
+        { id: B, name: longName, joinedAt: timestamp - 2_000 },
+        { id: C, name: 'Carla', joinedAt: timestamp - 1_000 },
+      ],
+    }),
+    'utf8'
+  );
+
+  const { base } = await launch(t, { dataFile });
+  const state = (await getState(base)).data;
+  assert.equal(state.bathroom.occupied, true);
+  assert.equal(state.bathroom.occupant.id, A);
+  assert.ok(Array.from(state.bathroom.occupant.name).length <= 15);
+  assert.equal(state.queue.length, 2);
+  assert.equal(state.queue[1].name, 'Carla');
+  assert.notEqual(
+    nameKey(state.bathroom.occupant.name),
+    nameKey(state.queue[0].name),
+    'Los nombres duplicados del estado antiguo se deduplican'
+  );
+  assert.equal(state.leaderboard.length, 3, 'Ocupante y cola generan sus fichas de usuario');
+  assert.equal(state.leaderboard.every((u) => u.points === 0), true);
+
+  // Los usuarios migrados pueden seguir usando la app y puntúan al salir
+  const exit = await post(base, '/api/exit', { clientId: A });
+  assert.equal(exit.status, 200);
+  assert.equal(exit.data.forced, false);
+  assert.equal(exit.data.pointsEarned, 10);
+  assert.equal(exit.data.state.leaderboard.find((u) => u.id === A).points, 10);
+
+  const occB = await post(base, '/api/occupy', { clientId: B });
+  assert.equal(occB.status, 200);
+  assert.equal(occB.data.state.bathroom.occupant.name, state.queue[0].name);
+  await post(base, '/api/exit', { clientId: B });
+  await post(base, '/api/occupy', { clientId: C });
+  await post(base, '/api/exit', { clientId: C });
+
+  // Tras el primer cambio, el archivo se guarda ya en versión 2 con usuarios
+  const saved = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
+  assert.equal(saved.version, 2);
+  assert.equal(saved.users.length, 3);
 });
 
 test('SSE: estado en tiempo real, alarmas 10/20/21 y cancelación al salir', async (t) => {
@@ -472,9 +867,19 @@ test('SSE: estado en tiempo real, alarmas 10/20/21 y cancelación al salir', asy
   const first = await sseA.waitFor((e) => e.event === 'state', { label: 'estado inicial' });
   assert.equal(first.parsed.bathroom.occupied, false);
   assert.equal(first.parsed.revision, 0);
+  assert.deepEqual(first.parsed.leaderboard, []);
+
+  // Registro de participantes: también se difunde por SSE
+  await register(base, A, 'Ana');
+  await register(base, B, 'Beto');
+  await register(base, C, 'Carla');
+  await sseA.waitFor(
+    (e) => e.event === 'state' && e.parsed.leaderboard.length === 3,
+    { label: 'leaderboard con 3 usuarios' }
+  );
 
   // Ocupa A: evento state para todos
-  await post(base, '/api/occupy', { clientId: A, name: 'Ana' });
+  await post(base, '/api/occupy', { clientId: A });
   const occupiedEvent = await sseA.waitFor(
     (e) => e.event === 'state' && e.parsed.bathroom.occupied && e.parsed.bathroom.occupant.id === A,
     { label: 'estado ocupado por A' }
@@ -488,7 +893,7 @@ test('SSE: estado en tiempo real, alarmas 10/20/21 y cancelación al salir', asy
   assert.equal(lateState.parsed.bathroom.occupant.id, A);
 
   // B se une a la cola: ambos reciben la actualización
-  await post(base, '/api/queue', { clientId: B, name: 'Beto' });
+  await post(base, '/api/queue', { clientId: B });
   const queuedA = await sseA.waitFor(
     (e) => e.event === 'state' && e.parsed.queue.length === 1 && e.parsed.queue[0].id === B,
     { label: 'cola con B (A)' }
@@ -514,6 +919,7 @@ test('SSE: estado en tiempo real, alarmas 10/20/21 y cancelación al salir', asy
     assert.equal(alarm.parsed.startedAt, startedAt);
     assert.ok(Number.isFinite(alarm.parsed.at));
   }
+
   // Las alarmas se difunden a todos, pero siempre identifican al ocupante:
   // el cliente B las ignora porque no son para él.
   const alarmsSeenByB = sseB.events.filter((e) => e.event === 'alarm');
@@ -523,26 +929,32 @@ test('SSE: estado en tiempo real, alarmas 10/20/21 y cancelación al salir', asy
     assert.equal(alarm.parsed.occupantId, A);
   }
 
-  // A sale -> estado libre con B como cabeza; no debe haber más alarmas de A
+  // A sale -> estado libre con B como cabeza, y su puntuación se difunde
   await post(base, '/api/exit', { clientId: A });
   const freeEvent = await sseA.waitFor(
     (e) => e.event === 'state' && !e.parsed.bathroom.occupied && e.parsed.queue.length === 1,
     { label: 'baño libre con B en cabeza' }
   );
   assert.equal(freeEvent.parsed.headId, B);
+  assert.equal(freeEvent.parsed.leaderboard.find((u) => u.id === A).points, 10);
   const countAfterExit = sseA.events.filter((e) => e.event === 'alarm').length;
 
-  // B ocupa y sale antes del primer umbral: sus alarmas se cancelan
-  await post(base, '/api/occupy', { clientId: B, name: 'Beto' });
+  // B ocupa y sale antes del primer umbral: sus alarmas se cancelan y suma puntos
+  await post(base, '/api/occupy', { clientId: B });
   await sseA.waitFor(
     (e) => e.event === 'state' && e.parsed.bathroom.occupied && e.parsed.bathroom.occupant.id === B,
     { label: 'B ocupa' }
   );
   await post(base, '/api/exit', { clientId: B });
-  await sseA.waitFor(
-    (e) => e.event === 'state' && !e.parsed.bathroom.occupied && e.parsed.queue.length === 0,
+  const bFree = await sseA.waitFor(
+    (e) =>
+      e.event === 'state' &&
+      !e.parsed.bathroom.occupied &&
+      e.parsed.queue.length === 0 &&
+      e.parsed.revision > freeEvent.parsed.revision,
     { label: 'B sale' }
   );
+  assert.equal(bFree.parsed.leaderboard.find((u) => u.id === B).points, 10);
   const countAfterBExit = sseA.events.filter((e) => e.event === 'alarm').length;
   assert.equal(countAfterBExit, countAfterExit);
 
@@ -554,8 +966,8 @@ test('SSE: estado en tiempo real, alarmas 10/20/21 y cancelación al salir', asy
   );
 
   // C ocupa, A se une y A libera el baño (salida forzada): se cancelan las alarmas de C
-  await post(base, '/api/occupy', { clientId: C, name: 'Carla' });
-  await post(base, '/api/queue', { clientId: A, name: 'Ana' });
+  await post(base, '/api/occupy', { clientId: C });
+  await post(base, '/api/queue', { clientId: A });
   await sseA.waitFor(
     (e) => e.event === 'state' && e.parsed.bathroom.occupied && e.parsed.bathroom.occupant.id === C,
     { label: 'C ocupa' }
@@ -567,6 +979,7 @@ test('SSE: estado en tiempo real, alarmas 10/20/21 y cancelación al salir', asy
     { label: 'salida forzada de C' }
   );
   assert.equal(forcedEvent.parsed.queue.length, 1);
+  assert.equal(forcedEvent.parsed.leaderboard.find((u) => u.id === C).points, 0, 'La salida forzada no puntúa');
 
   const countAfterForced = sseA.events.filter((e) => e.event === 'alarm').length;
   assert.equal(countAfterForced, countAfterExit);
@@ -578,7 +991,7 @@ test('SSE: estado en tiempo real, alarmas 10/20/21 y cancelación al salir', asy
   );
 
   // A (cabeza) entra y las alarmas vuelven a funcionar para su nuevo turno
-  await post(base, '/api/occupy', { clientId: A, name: 'Ana' });
+  await post(base, '/api/occupy', { clientId: A });
   await sseA.waitFor(
     (e) => e.event === 'alarm' && e.parsed.occupantId === A && e.parsed.level === 21 && e.parsed.startedAt !== startedAt,
     { timeout: 2500, label: 'alarmas del nuevo turno de A' }
@@ -598,6 +1011,8 @@ test('archivos estáticos, cabeceras y protección de rutas', async (t) => {
   const html = await home.text();
   assert.match(html, /Baño Libre/);
   assert.match(html, /id="hero-card"/);
+  assert.match(html, /id="leaderboard-body"/);
+  assert.match(html, /id="name-input"[^>]*maxlength="15"/);
 
   const css = await fetch(`${base}/styles.css`);
   assert.equal(css.status, 200);
