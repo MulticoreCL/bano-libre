@@ -24,7 +24,27 @@
   const DEFAULT_POINTS_PER_MINUTE = 1;
   const DEFAULT_MIN_POINTS_USE_MS = 60_000;
   const CLIENT_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
+  const ROOM_CODE_PATTERN = /^[A-Z0-9]{6}$/;
   const REFRESH_META_MS = 30_000;
+  const GAME_HIDDEN_KEY = 'banoLibre.gameHidden';
+  const mobileGameQuery = window.matchMedia('(max-width: 700px)');
+
+  function readGameHidden() {
+    try {
+      return window.sessionStorage.getItem(GAME_HIDDEN_KEY) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  function writeGameHidden(hidden) {
+    try {
+      if (hidden) window.sessionStorage.setItem(GAME_HIDDEN_KEY, '1');
+      else window.sessionStorage.removeItem(GAME_HIDDEN_KEY);
+    } catch {
+      /* sin sessionStorage: el cierre se recuerda solo en memoria */
+    }
+  }
 
   const memoryStorage = Object.create(null);
   const storage = {
@@ -176,6 +196,35 @@
   let myName = normalizeName(storage.get(STORAGE_KEYS.name) || '');
   if (Array.from(myName).length > MAX_NAME_LENGTH) myName = '';
 
+  // ------------------------------------------------------------- sala actual
+
+  /** Devuelve el código de sala de la URL (/sala/CODIGO) o null para el baño público. */
+  function parseRoomCodeFromPath() {
+    const match = window.location.pathname.match(/^\/sala\/([^/]+)\/?$/);
+    if (!match) return null;
+    let raw = match[1];
+    try {
+      raw = decodeURIComponent(raw);
+    } catch {
+      /* se usa tal cual */
+    }
+    return raw.trim().toUpperCase();
+  }
+
+  const currentRoomCode = parseRoomCodeFromPath();
+
+  /** Añade ?room=CODIGO a una ruta de API cuando estamos en una sala privada. */
+  function withRoomQuery(path) {
+    if (!currentRoomCode) return path;
+    const separator = path.includes('?') ? '&' : '?';
+    return `${path}${separator}room=${encodeURIComponent(currentRoomCode)}`;
+  }
+
+  /** Añade el campo room al cuerpo de una acción cuando estamos en una sala privada. */
+  function withRoom(payload = {}) {
+    return currentRoomCode ? { ...payload, room: currentRoomCode } : payload;
+  }
+
   // ------------------------------------------------------------- estado local
 
   let state = null; // último estado recibido del servidor
@@ -183,6 +232,12 @@
   let stateReceivedOnce = false;
   let actionPending = null;
   let autoRegisterAttempt = null;
+  let myRooms = [];
+  let creatingRoom = false;
+  let roomUnavailable = false;
+  let gameVisible = false;
+  let gameIframe = null;
+  let gameDismissed = readGameHidden();
   let wasMyTurn = false;
   let turnToastEl = null;
   let alarmTurn = null; // { key, fired: Set<number> }
@@ -1087,6 +1142,394 @@
     }
   }
 
+  // ------------------------------------------------------------- sala, compartir y baños privados
+
+  function currentRoomMeta() {
+    if (state && state.room) return state.room;
+    if (currentRoomCode) {
+      return {
+        code: currentRoomCode,
+        scope: 'private',
+        name: `Sala privada ${currentRoomCode}`,
+        ownerName: null,
+        createdAt: null,
+        urlPath: `/sala/${currentRoomCode}`,
+      };
+    }
+    return {
+      code: null,
+      scope: 'public',
+      name: 'Baño público',
+      ownerName: null,
+      createdAt: null,
+      urlPath: '/',
+    };
+  }
+
+  function currentShareUrl() {
+    const meta = currentRoomMeta();
+    return `${window.location.origin}${meta.urlPath || '/'}`;
+  }
+
+  function buildSharePayload() {
+    const meta = currentRoomMeta();
+    const url = currentShareUrl();
+    if (meta.scope === 'private') {
+      const text = `${meta.name} (código ${meta.code}) · Lista de espera en tiempo real en Baño Libre.`;
+      return {
+        meta,
+        url,
+        title: `${meta.name} · Baño Libre`,
+        subject: `${meta.name} · Baño Libre`,
+        text,
+        emailBody: `${text}\n\nEntra aquí: ${url}`,
+      };
+    }
+    const text = 'Baño Libre · Lista de espera para el baño en tiempo real.';
+    return {
+      meta,
+      url,
+      title: 'Baño Libre · Lista de espera',
+      subject: 'Baño Libre · Lista de espera',
+      text,
+      emailBody: `${text}\n\nEntra aquí: ${url}`,
+    };
+  }
+
+  /** Actualiza los enlaces de compartir (WhatsApp, redes, email) para la sala actual. */
+  function updateShareLinks() {
+    if (!els || !els.shareCard) return;
+    const { meta, url, text, subject, emailBody } = buildSharePayload();
+    const isPrivate = meta.scope === 'private';
+
+    els.shareTitle.textContent = isPrivate ? 'Comparte este baño privado' : 'Comparte este baño';
+    els.shareDesc.textContent = isPrivate
+      ? `Envía el enlace o el código ${meta.code} de esta sala privada por WhatsApp, redes sociales o email. Solo entra quien tenga el enlace o el código.`
+      : 'Envía el enlace del baño público por WhatsApp, redes sociales o email para que más personas se sumen a la lista.';
+    els.shareUrl.textContent = url.replace(/^https?:\/\//, '');
+    els.shareUrl.title = url;
+
+    els.shareWhatsapp.href = `https://wa.me/?text=${encodeURIComponent(`${text} ${url}`)}`;
+    els.shareX.href = `https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}&url=${encodeURIComponent(url)}`;
+    els.shareFacebook.href = `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(url)}`;
+    els.shareTelegram.href = `https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(text)}`;
+    els.shareLinkedin.href = `https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(url)}`;
+    els.shareEmail.href = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(emailBody)}`;
+    els.shareNative.hidden = typeof navigator.share !== 'function';
+  }
+
+  function renderRoomContext() {
+    if (!els || !els.roomContext) return;
+    const meta = currentRoomMeta();
+    const isPrivate = meta.scope === 'private';
+
+    els.roomContext.hidden = !isPrivate;
+    if (isPrivate) {
+      els.roomContextName.textContent = meta.name || `Baño privado ${meta.code}`;
+      els.roomContextCode.textContent = meta.code || '';
+    }
+
+    els.leaderboardEyebrow.textContent = isPrivate ? 'Clasificación de la sala' : 'Clasificación global';
+    els.leaderboardDesc.textContent = isPrivate
+      ? 'Cuanto antes salgas del baño, más puntos ganas. Esta clasificación es solo de esta sala privada: cada salida voluntaria entre 1 y 10 minutos suma a tu marcador.'
+      : 'Cuanto antes salgas del baño, más puntos ganas. Cada salida voluntaria entre 1 y 10 minutos suma a tu marcador personal y sube tu puesto.';
+
+    updateShareLinks();
+  }
+
+  function formatRoomDate(timestamp) {
+    if (!Number.isFinite(timestamp)) return '';
+    try {
+      return new Date(timestamp).toLocaleDateString('es', { day: '2-digit', month: 'short', year: 'numeric' });
+    } catch {
+      return '';
+    }
+  }
+
+  /** Lista «Mis baños privados» con enlace y código de cada sala propia. */
+  function renderPrivateSection() {
+    if (!els || !els.myRoomsList) return;
+    els.myRoomsCount.textContent = String(myRooms.length);
+    els.myRoomsList.replaceChildren();
+    els.myRoomsEmpty.hidden = myRooms.length > 0;
+    updateCreateRoomUI();
+
+    for (const room of myRooms) {
+      const item = document.createElement('li');
+      const isCurrent = currentRoomCode === room.code;
+      item.className = `room-item${isCurrent ? ' is-current' : ''}`;
+
+      const info = document.createElement('div');
+      info.className = 'room-item__info';
+
+      const nameRow = document.createElement('div');
+      nameRow.className = 'room-item__name';
+      const name = document.createElement('span');
+      name.textContent = room.name || 'Baño privado';
+      const code = document.createElement('span');
+      code.className = 'room-item__code';
+      code.textContent = room.code;
+      nameRow.append(name, code);
+      if (isCurrent) {
+        const here = document.createElement('span');
+        here.className = 'you-pill';
+        here.textContent = 'Estás aquí';
+        nameRow.append(here);
+      }
+
+      const meta = document.createElement('div');
+      meta.className = 'room-item__meta';
+      const created = formatRoomDate(room.createdAt);
+      meta.textContent = created ? `Creado el ${created} · Enlace permanente` : 'Enlace permanente';
+
+      info.append(nameRow, meta);
+
+      const actions = document.createElement('div');
+      actions.className = 'room-item__actions';
+
+      const copy = document.createElement('button');
+      copy.type = 'button';
+      copy.className = 'room-item__btn';
+      copy.dataset.copyRoom = room.code;
+      copy.title = 'Copiar el enlace de esta sala';
+      copy.append(svgIcon('i-link'));
+      const copyTextLabel = document.createElement('span');
+      copyTextLabel.textContent = 'Copiar enlace';
+      copy.append(copyTextLabel);
+
+      const open = document.createElement('a');
+      open.className = 'room-item__btn room-item__btn--open';
+      open.href = room.urlPath || `/sala/${room.code}`;
+      open.textContent = isCurrent ? 'Ver sala' : 'Abrir';
+
+      actions.append(copy, open);
+      item.append(info, actions);
+      els.myRoomsList.append(item);
+    }
+  }
+
+  async function loadMyRooms() {
+    try {
+      const data = await apiRequest(`/api/rooms?owner=${encodeURIComponent(clientId)}`);
+      myRooms = Array.isArray(data.rooms) ? data.rooms : [];
+    } catch {
+      myRooms = [];
+    }
+    renderPrivateSection();
+  }
+
+  function updateCreateRoomUI() {
+    if (!els || !els.createRoomBtn) return;
+    els.createRoomBtn.disabled = creatingRoom;
+    els.createRoomLabel.textContent = creatingRoom ? 'Creando baño privado…' : 'Crear baño privado';
+    els.createRoomBtn.classList.toggle('is-loading', creatingRoom);
+  }
+
+  async function createPrivateRoom() {
+    if (creatingRoom) return;
+    if (!myName) {
+      openNameDialog({ required: true });
+      return;
+    }
+
+    creatingRoom = true;
+    updateCreateRoomUI();
+    try {
+      const result = await apiRequest('/api/rooms', { clientId, name: myName });
+      if (result && result.urlPath) {
+        window.location.assign(result.urlPath);
+        return;
+      }
+      throw new ApiClientError('No se pudo crear el baño privado.', 'ROOM_CREATE_FAILED');
+    } catch (error) {
+      showToast(
+        'error',
+        'No se pudo crear el baño privado',
+        error && error.message ? error.message : 'Inténtalo de nuevo.'
+      );
+      creatingRoom = false;
+      updateCreateRoomUI();
+    }
+  }
+
+  function handleJoinRoomSubmit(event) {
+    event.preventDefault();
+    const raw = normalizeName(els.joinRoomInput.value).replace(/\s+/g, '').toUpperCase();
+    if (!ROOM_CODE_PATTERN.test(raw)) {
+      showToast('error', 'Código no válido', 'El código debe tener 6 caracteres alfanuméricos (letras o números).');
+      els.joinRoomInput.focus();
+      return;
+    }
+    if (raw === currentRoomCode) {
+      showToast('info', 'Ya estás en esa sala', `El código ${raw} corresponde a esta misma sala.`);
+      return;
+    }
+    window.location.assign(`/sala/${raw}`);
+  }
+
+  async function copyText(text) {
+    if (!text) return false;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      /* se intenta el método clásico */
+    }
+    try {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.top = '-1000px';
+      area.style.opacity = '0';
+      document.body.append(area);
+      area.focus();
+      area.select();
+      const ok = document.execCommand('copy');
+      area.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+
+  async function handleCopyShareLink() {
+    const url = currentShareUrl();
+    const ok = await copyText(url);
+    if (ok) {
+      showToast('success', 'Enlace copiado', 'Pégalo en WhatsApp, redes sociales o email.', { icon: 'i-copy' });
+    } else {
+      showToast('error', 'No se pudo copiar', `Copia el enlace manualmente: ${url}`);
+    }
+  }
+
+  async function handleCopyRoomCode() {
+    const meta = currentRoomMeta();
+    if (meta.scope !== 'private' || !meta.code) return;
+    const ok = await copyText(meta.code);
+    if (ok) {
+      showToast('success', 'Código copiado', `Código de la sala: ${meta.code}`, { icon: 'i-copy' });
+    } else {
+      showToast('error', 'No se pudo copiar', `Copia el código manualmente: ${meta.code}`);
+    }
+  }
+
+  async function copyRoomLink(code) {
+    const room = myRooms.find((item) => item.code === code);
+    const url = `${window.location.origin}${(room && room.urlPath) || `/sala/${code}`}`;
+    const ok = await copyText(url);
+    if (ok) {
+      showToast('success', 'Enlace copiado', room ? `${room.name} · ${url.replace(/^https?:\/\//, '')}` : url, {
+        icon: 'i-copy',
+      });
+    } else {
+      showToast('error', 'No se pudo copiar', url);
+    }
+  }
+
+  async function handleNativeShare() {
+    if (typeof navigator.share !== 'function') return;
+    const payload = buildSharePayload();
+    try {
+      await navigator.share({ title: payload.title, text: payload.text, url: payload.url });
+    } catch (error) {
+      if (error && error.name === 'AbortError') return;
+      showToast('error', 'No se pudo compartir', 'Prueba con los botones de WhatsApp, redes sociales o email.');
+    }
+  }
+
+  function showRoomNotFound() {
+    roomUnavailable = true;
+    hideGameSheet();
+    if (els.mainLayout) els.mainLayout.hidden = true;
+    if (els.roomError) els.roomError.hidden = false;
+    const shown = currentRoomCode || '';
+    if (els.roomErrorDesc) {
+      els.roomErrorDesc.textContent = shown
+        ? `El código «${shown}» no corresponde a ninguna sala privada. Debe tener 6 letras o números; revísalo o pide un enlace nuevo.`
+        : 'El enlace de la sala no es válido.';
+    }
+    if (els.connPill) els.connPill.hidden = true;
+    document.title = 'Sala no encontrada · Baño Libre';
+  }
+
+  // ------------------------------------------------------------- minijuego en móvil
+
+  /** El juego aparece en móvil cuando la persona ocupa el baño o está en la cola. */
+  function gameIsActive(v) {
+    return Boolean(v && (v.iAmOccupant || v.iAmQueued));
+  }
+
+  function createGameFrame() {
+    const iframe = document.createElement('iframe');
+    iframe.className = 'game-sheet__iframe';
+    iframe.src = '/juego/saltarin.html';
+    iframe.title = 'Saltarín del Baño';
+    iframe.setAttribute('allow', 'autoplay');
+    iframe.setAttribute('aria-label', 'Minijuego Saltarín del Baño');
+    return iframe;
+  }
+
+  function showGameSheet() {
+    if (!els || !els.gameSheet || gameVisible) return;
+    gameVisible = true;
+    els.gameSheet.hidden = false;
+    document.body.classList.add('has-game-sheet');
+    if (!gameIframe) {
+      gameIframe = createGameFrame();
+      els.gameFrameSlot.replaceChildren(gameIframe);
+    }
+  }
+
+  function hideGameSheet() {
+    if (!els || !els.gameSheet) return;
+    if (!gameVisible && els.gameSheet.hidden) return;
+    gameVisible = false;
+    els.gameSheet.hidden = true;
+    document.body.classList.remove('has-game-sheet');
+    if (gameIframe) {
+      // Quitar el iframe detiene el juego y su audio por completo.
+      gameIframe.remove();
+      gameIframe = null;
+    }
+    if (els.gameFrameSlot) els.gameFrameSlot.replaceChildren();
+  }
+
+  function dismissGameSheet() {
+    gameDismissed = true;
+    writeGameHidden(true);
+    hideGameSheet();
+    announce('Juego cerrado.');
+  }
+
+  function syncGameSheet(v) {
+    if (!els || !els.gameSheet) return;
+    const active = gameIsActive(v || getView());
+
+    if (!active) {
+      // Al salir del baño o de la cola, el próximo ingreso volverá a mostrar el juego.
+      if (gameDismissed) {
+        gameDismissed = false;
+        writeGameHidden(false);
+      }
+      hideGameSheet();
+      return;
+    }
+
+    if (mobileGameQuery.matches && !gameDismissed) showGameSheet();
+    else hideGameSheet();
+  }
+
+  function handleMobileGameChange() {
+    if (!state || roomUnavailable) {
+      hideGameSheet();
+      return;
+    }
+    syncGameSheet(getView());
+  }
+
   function updateDocumentTitle(v) {
     let title;
     if (v.myTurn) title = '¡Es tu turno! · Baño Libre';
@@ -1209,10 +1652,13 @@
     renderActions(computeActions(v));
     els.hint.textContent = computeHint(v);
 
-    // Umbrales, cola y clasificación
+    // Umbrales, cola, clasificación, sala y secciones de compartir
     renderThresholds(v);
     renderQueue(v);
     renderLeaderboard();
+    renderRoomContext();
+    renderPrivateSection();
+    syncGameSheet(v);
 
     // Otros
     updateDocumentTitle(v);
@@ -1532,10 +1978,14 @@
 
   async function fetchInitialState() {
     try {
-      const data = await apiRequest('/api/state');
+      const data = await apiRequest(withRoomQuery('/api/state'));
       applyState(data, { initial: true });
-    } catch {
-      /* EventSource reintentará y enviará el estado al conectar */
+      return { ok: true };
+    } catch (error) {
+      if (error && (error.code === 'ROOM_NOT_FOUND' || error.code === 'INVALID_ROOM')) {
+        return { ok: false, code: 'ROOM_NOT_FOUND', message: error.message };
+      }
+      return { ok: false, code: (error && error.code) || 'NETWORK' };
     }
   }
 
@@ -1549,7 +1999,7 @@
 
   /** Registra al usuario o cambia su nombre en el servidor; conserva sus puntos. */
   async function registerIdentity(name) {
-    const result = await apiRequest('/api/register', { clientId, name });
+    const result = await apiRequest('/api/register', withRoom({ clientId, name }));
     autoRegisterAttempt = null;
     if (result && result.state) applyState(result.state);
     return result;
@@ -1568,7 +2018,7 @@
     if (autoRegisterAttempt === key) return;
     autoRegisterAttempt = key;
 
-    apiRequest('/api/register', { clientId, name: myName })
+    apiRequest('/api/register', withRoom({ clientId, name: myName }))
       .then((result) => {
         if (result && result.state) applyState(result.state);
       })
@@ -1639,12 +2089,12 @@
     }
 
     const requests = {
-      occupy: { path: '/api/occupy', body: { clientId } },
-      join: { path: '/api/queue', body: { clientId } },
-      leave: { path: '/api/leave', body: { clientId } },
-      exit: { path: '/api/exit', body: { clientId } },
-      'force-exit': { path: '/api/exit', body: { clientId } },
-      'skip-head': { path: '/api/skip-head', body: { clientId } },
+      occupy: { path: '/api/occupy', body: withRoom({ clientId }) },
+      join: { path: '/api/queue', body: withRoom({ clientId }) },
+      leave: { path: '/api/leave', body: withRoom({ clientId }) },
+      exit: { path: '/api/exit', body: withRoom({ clientId }) },
+      'force-exit': { path: '/api/exit', body: withRoom({ clientId }) },
+      'skip-head': { path: '/api/skip-head', body: withRoom({ clientId }) },
     };
 
     const request = requests[action];
@@ -1856,7 +2306,7 @@
     setConnection('offline');
     const poll = async () => {
       try {
-        const data = await apiRequest('/api/state');
+        const data = await apiRequest(withRoomQuery('/api/state'));
         setConnection('online');
         applyState(data);
       } catch {
@@ -1881,7 +2331,7 @@
       }
     }
 
-    eventSource = new EventSource('/api/events');
+    eventSource = new EventSource(withRoomQuery('/api/events'));
 
     eventSource.onopen = () => {
       setConnection('online');
@@ -1927,6 +2377,18 @@
       profileAvatar: byId('profile-avatar'),
       profileName: byId('profile-name'),
 
+      mainLayout: byId('main-layout'),
+      roomContext: byId('room-context'),
+      roomContextName: byId('room-context-name'),
+      roomContextCode: byId('room-context-code'),
+      copyRoomCode: byId('copy-room-code'),
+      roomError: byId('room-error'),
+      roomErrorDesc: byId('room-error-desc'),
+
+      gameSheet: byId('game-sheet'),
+      gameFrameSlot: byId('game-frame-slot'),
+      gameClose: byId('game-close'),
+
       heroCard: byId('hero-card'),
       chipText: byId('status-chip-text'),
       occupantChip: byId('occupant-chip'),
@@ -1952,6 +2414,8 @@
       queueNoteText: byId('queue-note-text'),
 
       leaderboardCount: byId('leaderboard-count'),
+      leaderboardEyebrow: byId('leaderboard-eyebrow'),
+      leaderboardDesc: byId('leaderboard-desc'),
       leaderboardTableWrap: byId('leaderboard-table-wrap'),
       leaderboardBody: byId('leaderboard-body'),
       leaderboardEmpty: byId('leaderboard-empty'),
@@ -1959,6 +2423,28 @@
       myRank: byId('my-rank'),
       myPointsTotal: byId('my-points-total'),
       myPointsDetail: byId('my-points-detail'),
+
+      shareCard: byId('compartir'),
+      shareTitle: byId('share-title'),
+      shareDesc: byId('share-desc'),
+      shareUrl: byId('share-url'),
+      shareCopyInline: byId('share-copy-inline'),
+      shareWhatsapp: byId('share-whatsapp'),
+      shareX: byId('share-x'),
+      shareFacebook: byId('share-facebook'),
+      shareTelegram: byId('share-telegram'),
+      shareLinkedin: byId('share-linkedin'),
+      shareEmail: byId('share-email'),
+      shareCopy: byId('share-copy'),
+      shareNative: byId('share-native'),
+
+      createRoomBtn: byId('create-room-btn'),
+      createRoomLabel: byId('create-room-label'),
+      joinRoomForm: byId('join-room-form'),
+      joinRoomInput: byId('join-room-input'),
+      myRoomsCount: byId('my-rooms-count'),
+      myRoomsList: byId('my-rooms-list'),
+      myRoomsEmpty: byId('my-rooms-empty'),
 
       announcer: byId('sr-announcer'),
       toastStack: byId('toast-stack'),
@@ -1997,6 +2483,42 @@
     });
 
     els.profileBtn.addEventListener('click', () => openNameDialog({ required: false }));
+
+    // Baños privados
+    els.createRoomBtn.addEventListener('click', () => {
+      void createPrivateRoom();
+    });
+    els.joinRoomForm.addEventListener('submit', handleJoinRoomSubmit);
+    els.joinRoomInput.addEventListener('input', () => {
+      const clean = els.joinRoomInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+      if (els.joinRoomInput.value !== clean) els.joinRoomInput.value = clean;
+    });
+    els.copyRoomCode.addEventListener('click', () => {
+      void handleCopyRoomCode();
+    });
+    els.myRoomsList.addEventListener('click', (event) => {
+      const button = event.target.closest('button[data-copy-room]');
+      if (button) void copyRoomLink(button.dataset.copyRoom);
+    });
+
+    // Minijuego en móvil
+    els.gameClose.addEventListener('click', dismissGameSheet);
+    if (typeof mobileGameQuery.addEventListener === 'function') {
+      mobileGameQuery.addEventListener('change', handleMobileGameChange);
+    } else if (typeof mobileGameQuery.addListener === 'function') {
+      mobileGameQuery.addListener(handleMobileGameChange);
+    }
+
+    // Compartir
+    els.shareCopy.addEventListener('click', () => {
+      void handleCopyShareLink();
+    });
+    els.shareCopyInline.addEventListener('click', () => {
+      void handleCopyShareLink();
+    });
+    els.shareNative.addEventListener('click', () => {
+      void handleNativeShare();
+    });
 
     els.nameForm.addEventListener('submit', (event) => {
       void handleNameSubmit(event);
@@ -2037,7 +2559,7 @@
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
         updateAlertsUI();
-        if (!state) void fetchInitialState();
+        if (!state && !roomUnavailable) void fetchInitialState();
         tick();
       }
     });
@@ -2047,7 +2569,7 @@
     });
   }
 
-  function init() {
+  async function init() {
     cacheDom();
     bindEvents();
     updateProfileUI();
@@ -2055,11 +2577,18 @@
     render();
     setConnection('connecting');
 
+    // Primero se comprueba que la sala existe (si es una URL /sala/CODIGO).
+    const initial = await fetchInitialState();
+    if (initial && initial.code === 'ROOM_NOT_FOUND') {
+      showRoomNotFound();
+      return;
+    }
+
     if (!myName) openNameDialog({ required: true });
 
-    void fetchInitialState();
     connectEvents();
     window.setInterval(tick, 250);
+    void loadMyRooms();
   }
 
   if (document.readyState === 'loading') {

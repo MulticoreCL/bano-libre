@@ -9,7 +9,11 @@ const path = require('node:path');
 const {
   EARLY_EXIT_TARGET_MINUTES,
   MAX_NAME_LENGTH,
+  MAX_ROOMS_PER_OWNER,
   MIN_POINTS_USE_MS,
+  ROOM_CODE_ALPHABET,
+  ROOM_CODE_LENGTH,
+  ROOM_CODE_PATTERN,
   startServer,
   cleanName,
   nameKey,
@@ -70,17 +74,29 @@ async function getState(base) {
   return { status: response.status, headers: response.headers, data: await response.json() };
 }
 
-async function register(base, clientId, name) {
-  const result = await post(base, '/api/register', { clientId, name });
+async function register(base, clientId, name, room = null) {
+  const result = await post(base, '/api/register', { clientId, name, ...(room ? { room } : {}) });
   assert.equal(result.status, 200, `registro de "${name}": ${JSON.stringify(result.data)}`);
   return result;
 }
 
-async function openSse(base) {
+async function createRoom(base, clientId, name) {
+  const result = await post(base, '/api/rooms', { clientId, name });
+  assert.equal(result.status, 200, `creación de sala para "${name}": ${JSON.stringify(result.data)}`);
+  return result;
+}
+
+async function getRoomState(base, room) {
+  const response = await fetch(`${base}/api/state?room=${encodeURIComponent(room)}`);
+  return { status: response.status, data: await response.json() };
+}
+
+async function openSse(base, room = null) {
   const controller = new AbortController();
   const events = [];
+  const url = `${base}/api/events${room ? `?room=${encodeURIComponent(room)}` : ''}`;
 
-  const response = await fetch(`${base}/api/events`, {
+  const response = await fetch(url, {
     headers: { Accept: 'text/event-stream' },
     signal: controller.signal,
   });
@@ -757,7 +773,8 @@ test('persistencia en disco, puntos y recuperación tras reiniciar', async (t) =
   await post(first.base, '/api/queue', { clientId: C });
 
   const saved = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
-  assert.equal(saved.version, 2);
+  assert.equal(saved.version, 3);
+  assert.deepEqual(saved.rooms, []);
   assert.equal(saved.occupant.id, A);
   assert.deepEqual(
     saved.queue.map((p) => p.id),
@@ -883,10 +900,11 @@ test('migración de un estado antiguo sin usuarios ni puntos', async (t) => {
   await post(base, '/api/occupy', { clientId: C });
   await post(base, '/api/exit', { clientId: C });
 
-  // Tras el primer cambio, el archivo se guarda ya en versión 2 con usuarios
+  // Tras el primer cambio, el archivo se guarda ya en versión 3 con usuarios
   const saved = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
-  assert.equal(saved.version, 2);
+  assert.equal(saved.version, 3);
   assert.equal(saved.users.length, 3);
+  assert.deepEqual(saved.rooms, []);
 });
 
 test('SSE: estado en tiempo real, alarmas 10/20/21 y cancelación al salir', async (t) => {
@@ -1044,6 +1062,302 @@ test('SSE: estado en tiempo real, alarmas 10/20/21 y cancelación al salir', asy
   await sseB.close();
 });
 
+test('baños privados: código aleatorio de 6, salas independientes, propiedad y persistencia', async (t) => {
+  const { dir, dataFile } = tempDataFile();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  let clock = 20_000_000;
+  const now = () => clock;
+  const advance = (ms) => {
+    clock += ms;
+  };
+
+  const first = await launch(t, { dataFile, now });
+  await register(first.base, A, 'Ana');
+
+  // A crea su primer baño privado: código aleatorio de 6 caracteres alfanuméricos
+  const created1 = await createRoom(first.base, A, 'Ana');
+  const room1 = created1.data.room;
+  assert.equal(created1.data.created, true);
+  assert.equal(room1.scope, 'private');
+  assert.equal(room1.code.length, ROOM_CODE_LENGTH);
+  assert.match(room1.code, ROOM_CODE_PATTERN);
+  for (const char of room1.code) assert.ok(ROOM_CODE_ALPHABET.includes(char), `Carácter no permitido: ${char}`);
+  assert.equal(room1.urlPath, `/sala/${room1.code}`);
+  assert.equal(created1.data.urlPath, `/sala/${room1.code}`);
+  assert.equal(room1.name, 'Baño privado de Ana');
+  assert.equal(room1.ownerName, 'Ana');
+  assert.ok(Number.isFinite(room1.createdAt));
+  assert.equal(created1.data.state.room.code, room1.code);
+  assert.equal(created1.data.state.bathroom.occupied, false);
+  assert.deepEqual(
+    created1.data.state.leaderboard.map((u) => [u.name, u.points]),
+    [['Ana', 0]]
+  );
+
+  advance(1000);
+  const created2 = await createRoom(first.base, A, 'Ana');
+  const room2 = created2.data.room;
+  assert.notEqual(room2.code, room1.code, 'Cada sala recibe un código único');
+
+  advance(1000);
+  const createdB = await createRoom(first.base, B, 'Beto');
+  const roomB = createdB.data.room;
+  assert.notEqual(roomB.code, room1.code);
+  assert.notEqual(roomB.code, room2.code);
+
+  // Listado de salas propias: solo las del propietario, más recientes primero
+  const listA = await (await fetch(`${first.base}/api/rooms?owner=${A}`)).json();
+  assert.deepEqual(
+    listA.rooms.map((r) => r.code),
+    [room2.code, room1.code]
+  );
+  const listB = await (await fetch(`${first.base}/api/rooms?owner=${B}`)).json();
+  assert.deepEqual(
+    listB.rooms.map((r) => r.code),
+    [roomB.code]
+  );
+  const listC = await (await fetch(`${first.base}/api/rooms?owner=${C}`)).json();
+  assert.deepEqual(listC.rooms, []);
+  const noOwner = await fetch(`${first.base}/api/rooms`);
+  assert.equal(noOwner.status, 400);
+  assert.equal((await noOwner.json()).code, 'INVALID_CLIENT');
+
+  // Resolución de salas: sin distinguir mayúsculas; desconocida o inválida -> 404
+  const privState = await getRoomState(first.base, room1.code.toLowerCase());
+  assert.equal(privState.status, 200);
+  assert.equal(privState.data.room.code, room1.code);
+  assert.equal(privState.data.room.scope, 'private');
+  assert.equal(privState.data.bathroom.occupied, false);
+
+  for (const bad of ['ZZZZZZ', 'abc', 'ABC12', 'ABC1234']) {
+    const response = await fetch(`${first.base}/api/state?room=${bad}`);
+    assert.equal(response.status, 404, `La sala "${bad}" no existe`);
+    assert.equal((await response.json()).code, 'ROOM_NOT_FOUND');
+  }
+
+  const badAction = await post(first.base, '/api/occupy', { clientId: A, room: 'ZZZZZZ' });
+  assert.equal(badAction.status, 404);
+  assert.equal(badAction.data.code, 'ROOM_NOT_FOUND');
+
+  // El baño público sigue siendo independiente y solo tiene a Ana
+  const globalState = (await getState(first.base)).data;
+  assert.equal(globalState.room.scope, 'public');
+  assert.equal(globalState.room.code, null);
+  assert.equal(globalState.room.urlPath, '/');
+  assert.deepEqual(
+    globalState.leaderboard.map((u) => u.name),
+    ['Ana']
+  );
+  assert.equal(globalState.bathroom.occupied, false);
+
+  // Los nombres son únicos dentro de cada sala, no entre salas distintas:
+  // B es «Beto» en la sala privada; C no puede repetirlo allí, pero sí en el baño público.
+  const bInRoom = await register(first.base, B, 'Beto', room1.code);
+  assert.equal(bInRoom.data.state.room.code, room1.code);
+  assert.equal(bInRoom.data.created, true);
+  const dupInRoom = await post(first.base, '/api/register', { clientId: C, name: '  beto ', room: room1.code });
+  assert.equal(dupInRoom.status, 409);
+  assert.equal(dupInRoom.data.code, 'NAME_TAKEN');
+  const cGlobal = await register(first.base, C, 'Beto');
+  assert.equal(cGlobal.data.created, true);
+  assert.equal(cGlobal.data.state.room.scope, 'public');
+  assert.equal(cGlobal.data.state.leaderboard.filter((u) => u.name === 'Beto').length, 1);
+
+  // Ocupar el baño público no afecta a la sala privada
+  await post(first.base, '/api/occupy', { clientId: A });
+  assert.equal((await getState(first.base)).data.bathroom.occupied, true);
+  assert.equal((await getRoomState(first.base, room1.code)).data.bathroom.occupied, false);
+  const quickGlobalExit = await post(first.base, '/api/exit', { clientId: A });
+  assert.equal(quickGlobalExit.data.pointsEarned, 0, 'Salida pública antes de 1 minuto: 0 pts');
+
+  // Puntos independientes en la sala privada: 2 min 30 s -> 10 - 2 = 8 pts
+  await post(first.base, '/api/occupy', { clientId: A, room: room1.code });
+  advance(2 * 60_000 + 30_000);
+  const exitRoom = await post(first.base, '/api/exit', { clientId: A, room: room1.code });
+  assert.equal(exitRoom.data.forced, false);
+  assert.equal(exitRoom.data.pointsEarned, 8);
+  assert.equal(exitRoom.data.totalPoints, 8);
+  assert.equal(exitRoom.data.state.room.code, room1.code);
+  assert.deepEqual(
+    exitRoom.data.state.leaderboard.map((u) => [u.name, u.points]),
+    [
+      ['Ana', 8],
+      ['Beto', 0],
+    ]
+  );
+  const globalAfter = (await getState(first.base)).data;
+  assert.equal(globalAfter.bathroom.occupied, false);
+  assert.equal(globalAfter.leaderboard.find((u) => u.name === 'Ana' && u.points === 0).points, 0, 'Los 8 pts no pasan al baño público');
+  assert.equal(globalAfter.leaderboard.length, 2, 'El baño público solo tiene a Ana y Beto (Carla)');
+
+  // Un cliente sin registrar en la sala no puede actuar en ella
+  const notRegistered = await post(first.base, '/api/occupy', { clientId: D, room: room1.code });
+  assert.equal(notRegistered.status, 409);
+  assert.equal(notRegistered.data.code, 'NOT_REGISTERED');
+
+  // Renombrar en la sala privada conserva puntos y actualiza el propietario
+  const renameOwner = await register(first.base, A, 'Ana Jefa', room1.code);
+  assert.equal(renameOwner.data.renamed, true);
+  assert.equal(renameOwner.data.state.room.code, room1.code);
+  assert.equal(renameOwner.data.state.room.ownerName, 'Ana Jefa');
+  assert.equal(renameOwner.data.state.leaderboard.find((u) => u.id === A).name, 'Ana Jefa');
+  assert.equal(renameOwner.data.state.leaderboard.find((u) => u.id === A).points, 8);
+  // El mismo cliente en el baño público conserva su nombre anterior («Ana»)
+  const globalStillAna = (await getState(first.base)).data;
+  assert.equal(globalStillAna.leaderboard.some((u) => u.name === 'Ana'), true);
+  assert.equal(globalStillAna.leaderboard.some((u) => u.name === 'Ana Jefa'), false);
+
+  // Persistencia en disco
+  const saved = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
+  assert.equal(saved.version, 3);
+  assert.equal(saved.rooms.length, 3);
+  const savedRoom1 = saved.rooms.find((r) => r.code === room1.code);
+  assert.equal(savedRoom1.ownerId, A);
+  assert.equal(savedRoom1.ownerName, 'Ana Jefa');
+  assert.equal(savedRoom1.users.find((u) => u.id === A).points, 8);
+  assert.equal(savedRoom1.users.length, 2);
+  const oldInstanceId = globalAfter.instanceId;
+  await first.handle.close();
+
+  // Reinicio: la sala permanente sigue existiendo con su código, usuarios y puntos
+  const second = await launch(t, { dataFile, now });
+  assert.equal((await getState(second.base)).data.instanceId === oldInstanceId, false);
+  const restored = await getRoomState(second.base, room1.code);
+  assert.equal(restored.status, 200);
+  assert.equal(restored.data.room.code, room1.code);
+  assert.equal(restored.data.room.ownerName, 'Ana Jefa');
+  assert.equal(restored.data.bathroom.occupied, false);
+  assert.deepEqual(
+    restored.data.leaderboard.map((u) => [u.name, u.points]),
+    [
+      ['Ana Jefa', 8],
+      ['Beto', 0],
+    ]
+  );
+  const restoredList = await (await fetch(`${second.base}/api/rooms?owner=${A}`)).json();
+  assert.deepEqual(
+    restoredList.rooms.map((r) => r.code),
+    [room2.code, room1.code]
+  );
+
+  // Límite de salas por propietario: A ya tiene 2; puede crear hasta 10 en total
+  for (let i = 0; i < MAX_ROOMS_PER_OWNER - 2; i += 1) {
+    advance(1000);
+    const extra = await createRoom(second.base, A, 'Ana Jefa');
+    assert.equal(extra.data.room.code.length, ROOM_CODE_LENGTH);
+  }
+  advance(1000);
+  const overLimit = await post(second.base, '/api/rooms', { clientId: A, name: 'Ana Jefe' });
+  assert.equal(overLimit.status, 409);
+  assert.equal(overLimit.data.code, 'ROOM_LIMIT');
+  const allA = await (await fetch(`${second.base}/api/rooms?owner=${A}`)).json();
+  assert.equal(allA.rooms.length, MAX_ROOMS_PER_OWNER);
+  assert.equal(new Set(allA.rooms.map((r) => r.code)).size, MAX_ROOMS_PER_OWNER, 'Todos los códigos son únicos');
+  for (const room of allA.rooms) {
+    assert.match(room.code, ROOM_CODE_PATTERN);
+    assert.equal(room.urlPath, `/sala/${room.code}`);
+  }
+
+  // Validaciones de creación
+  const createNoName = await post(second.base, '/api/rooms', { clientId: B, name: '   ' });
+  assert.equal(createNoName.status, 400);
+  assert.equal(createNoName.data.code, 'INVALID_NAME');
+  const createNoClient = await post(second.base, '/api/rooms', { name: 'Beto' });
+  assert.equal(createNoClient.status, 400);
+  assert.equal(createNoClient.data.code, 'INVALID_CLIENT');
+  const roomsPostWrong = await fetch(`${second.base}/api/rooms?owner=${A}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ clientId: B, name: 'Beto' }),
+  });
+  assert.equal(roomsPostWrong.status, 200, 'POST /api/rooms crea una sala aunque la URL tenga ?owner');
+  await second.handle.close();
+});
+
+test('SSE y alarmas separadas por sala privada', async (t) => {
+  const thresholds = [
+    { level: 10, afterMs: 140 },
+    { level: 20, afterMs: 280 },
+    { level: 21, afterMs: 420 },
+  ];
+  const { base } = await launch(t, { thresholds });
+
+  await register(base, A, 'Ana');
+  const created = await createRoom(base, A, 'Ana');
+  const code = created.data.room.code;
+
+  const sseGlobal = await openSse(base);
+  t.after(() => sseGlobal.close());
+  const firstGlobal = await sseGlobal.waitFor((e) => e.event === 'state', { label: 'estado público inicial' });
+  assert.equal(firstGlobal.parsed.room.scope, 'public');
+
+  const ssePrivate = await openSse(base, code);
+  t.after(() => ssePrivate.close());
+  const firstPrivate = await ssePrivate.waitFor((e) => e.event === 'state', { label: 'estado privado inicial' });
+  assert.equal(firstPrivate.parsed.room.scope, 'private');
+  assert.equal(firstPrivate.parsed.room.code, code);
+
+  const globalEventsBefore = sseGlobal.events.length;
+
+  // A ocupa la sala privada: solo la sala privada recibe estado y alarmas
+  await post(base, '/api/occupy', { clientId: A, room: code });
+  await ssePrivate.waitFor((e) => e.event === 'state' && e.parsed.bathroom.occupied, {
+    label: 'ocupado en sala privada',
+  });
+  await ssePrivate.waitFor((e) => e.event === 'alarm' && e.parsed.level === 21, {
+    timeout: 2500,
+    label: 'alarma 21 en sala privada',
+  });
+  const privateAlarms = ssePrivate.events.filter((e) => e.event === 'alarm');
+  assert.deepEqual(
+    privateAlarms.map((e) => e.parsed.level),
+    [10, 20, 21]
+  );
+  for (const alarm of privateAlarms) {
+    assert.equal(alarm.parsed.occupantId, A);
+    assert.equal(alarm.parsed.room, code, 'La alarma identifica la sala privada');
+  }
+  assert.equal(sseGlobal.events.length, globalEventsBefore, 'El SSE público no recibe eventos de la sala privada');
+  assert.equal(sseGlobal.events.some((e) => e.event === 'state' && e.parsed.bathroom.occupied), false);
+  assert.equal(sseGlobal.events.some((e) => e.event === 'alarm'), false);
+
+  await post(base, '/api/exit', { clientId: A, room: code });
+  await ssePrivate.waitFor(
+    (e) =>
+      e.event === 'state' &&
+      !e.parsed.bathroom.occupied &&
+      e.parsed.revision > firstPrivate.parsed.revision + 1,
+    { label: 'salida de la sala privada' }
+  );
+  assert.equal(sseGlobal.events.length, globalEventsBefore);
+
+  // A ocupa ahora el baño público: la sala privada no debe enterarse
+  const privateEventsBefore = ssePrivate.events.length;
+  await post(base, '/api/occupy', { clientId: A });
+  await sseGlobal.waitFor((e) => e.event === 'state' && e.parsed.bathroom.occupied, {
+    label: 'ocupado en baño público',
+  });
+  await delay(160);
+  assert.equal(ssePrivate.events.length, privateEventsBefore, 'La sala privada no recibe eventos del baño público');
+
+  await sseGlobal.waitFor((e) => e.event === 'alarm' && e.parsed.level === 21, {
+    timeout: 2500,
+    label: 'alarma 21 en baño público',
+  });
+  const publicAlarms = sseGlobal.events.filter((e) => e.event === 'alarm');
+  assert.deepEqual(
+    publicAlarms.map((e) => e.parsed.level),
+    [10, 20, 21]
+  );
+  assert.equal(publicAlarms.every((e) => e.parsed.room === null), true);
+  assert.equal(ssePrivate.events.filter((e) => e.event === 'alarm').length, 3, 'Sin alarmas públicas en la sala privada');
+
+  await post(base, '/api/exit', { clientId: A });
+  await ssePrivate.close();
+  await sseGlobal.close();
+});
+
 test('archivos estáticos, cabeceras y protección de rutas', async (t) => {
   const { base } = await launch(t);
 
@@ -1082,6 +1396,23 @@ test('archivos estáticos, cabeceras y protección de rutas', async (t) => {
     assert.match(iconResponse.headers.get('content-type'), /^image\/svg\+xml/);
     assert.match(await iconResponse.text(), /<svg/);
   }
+
+  // Minijuego incrustado en móvil y rutas /sala/CODIGO (SPA)
+  assert.match(html, /id="game-sheet"/);
+  assert.match(html, /id="game-close"/);
+  assert.match(html, /id="game-frame-slot"/);
+  const roomPage = await fetch(`${base}/sala/ABC123`);
+  assert.equal(roomPage.status, 200);
+  assert.match(roomPage.headers.get('content-type'), /^text\/html/);
+  assert.match(await roomPage.text(), /id="game-sheet"/);
+  const gameFile = await fetch(`${base}/juego/saltarin.html`);
+  assert.equal(gameFile.status, 200);
+  assert.match(gameFile.headers.get('content-type'), /^text\/html/);
+  const gameHtml = await gameFile.text();
+  assert.match(gameHtml, /class="embed"/);
+  assert.match(gameHtml, /id="lienzo"/);
+  assert.match(gameHtml, /id="btn-jugar"/);
+  assert.match(gameHtml, /Integración en Baño Libre/);
 
   const css = await fetch(`${base}/styles.css`);
   assert.equal(css.status, 200);

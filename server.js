@@ -23,6 +23,13 @@ const MAX_NAME_LENGTH = 15;
 const EARLY_EXIT_TARGET_MINUTES = 10;
 const POINTS_PER_MINUTE = 1;
 const MIN_POINTS_USE_MS = 60_000;
+const ROOM_CODE_LENGTH = 6;
+// Alfabeto sin caracteres ambiguos (0/O, 1/I): 32^6 combinaciones alfanuméricas.
+const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const ROOM_CODE_PATTERN = /^[A-Z0-9]{6}$/;
+const MAX_ROOMS_PER_OWNER = 10;
+const MAX_ROOM_NAME_LENGTH = 60;
+const PUBLIC_ROOM_KEY = 'public';
 const CLIENT_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
 const HEARTBEAT_MS = 20_000;
 const SSE_RETRY_MS = 2_500;
@@ -94,6 +101,35 @@ function pointsForExit(elapsedMs) {
   return Math.max(0, EARLY_EXIT_TARGET_MINUTES - minutesUsed) * POINTS_PER_MINUTE;
 }
 
+function cleanRoomName(raw) {
+  const base = sanitizeNameBase(raw);
+  if (!base) return null;
+  return Array.from(base).slice(0, MAX_ROOM_NAME_LENGTH).join('').trim() || null;
+}
+
+/**
+ * Interpreta el parámetro `room` de la API: vacío, null o «public» equivalen
+ * al baño público; cualquier otra cosa es un código de sala (en mayúsculas).
+ */
+function parseRoomParam(raw) {
+  if (raw === undefined || raw === null) return null;
+  const value = String(raw).trim();
+  if (!value || value.toLowerCase() === 'public') return null;
+  return value.toUpperCase();
+}
+
+/** Código aleatorio de 6 caracteres alfanuméricos, único entre las salas. */
+function generateRoomCode(existingCodes = new Set()) {
+  for (let attempt = 0; attempt < 1000; attempt += 1) {
+    let code = '';
+    for (let i = 0; i < ROOM_CODE_LENGTH; i += 1) {
+      code += ROOM_CODE_ALPHABET[crypto.randomInt(0, ROOM_CODE_ALPHABET.length)];
+    }
+    if (!existingCodes.has(code)) return code;
+  }
+  throw new Error('No se pudo generar un código de sala único.');
+}
+
 function isClientId(value) {
   return typeof value === 'string' && CLIENT_ID_PATTERN.test(value);
 }
@@ -122,29 +158,17 @@ function isPlainObject(value) {
 }
 
 function emptyState() {
-  return { occupant: null, queue: [], users: [] };
+  return { occupant: null, queue: [], users: [], rooms: [] };
 }
 
 /**
- * Carga y sanea el estado guardado en disco. Si no existe o está roto, empieza
- * limpio. También migra archivos antiguos (sin usuarios ni puntos): los nombres
- * se recortan a 15 caracteres, se deduplican y se crean sus fichas de usuario.
+ * Sanea el contenido de un baño (público o privado): usuarios con sus puntos,
+ * ocupante y cola. Migra datos antiguos sin fichas de usuario y deduplica
+ * nombres recortándolos a 15 caracteres.
  */
-function loadState(dataFile, now, logger) {
-  if (!dataFile) return emptyState();
-
-  let raw;
-  try {
-    raw = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
-  } catch (err) {
-    if (err.code !== 'ENOENT') {
-      logger.warn(`[baño-libre] No se pudo leer ${dataFile}; se empieza con el estado vacío.`);
-    }
-    return emptyState();
-  }
-
-  const state = emptyState();
-  if (!isPlainObject(raw)) return state;
+function sanitizeRoomData(raw, now) {
+  const data = { occupant: null, queue: [], users: [] };
+  if (!isPlainObject(raw)) return data;
 
   const usersById = new Map();
   const usedKeys = new Set();
@@ -183,7 +207,7 @@ function loadState(dataFile, now, logger) {
     const updatedAt = Number.isFinite(rawUpdatedAt) && rawUpdatedAt > 0 ? rawUpdatedAt : createdAt;
 
     const user = { id, name, points, earlyExits, createdAt, updatedAt };
-    state.users.push(user);
+    data.users.push(user);
     usersById.set(id, user);
     return user;
   }
@@ -203,7 +227,7 @@ function loadState(dataFile, now, logger) {
   if (isPlainObject(occ) && isClientId(occ.id) && Number.isFinite(occ.startedAt) && occ.startedAt > 0) {
     const user = usersById.get(occ.id) || ensureUser(occ.id, occ.name, 0, 0, now(), now());
     if (user) {
-      state.occupant = { id: occ.id, name: user.name, startedAt: occ.startedAt };
+      data.occupant = { id: occ.id, name: user.name, startedAt: occ.startedAt };
       activeIds.add(occ.id);
     }
   }
@@ -214,8 +238,80 @@ function loadState(dataFile, now, logger) {
       const user = usersById.get(item.id) || ensureUser(item.id, item.name, 0, 0, now(), now());
       if (!user) continue;
       const joinedAt = Number.isFinite(item.joinedAt) && item.joinedAt > 0 ? item.joinedAt : now();
-      state.queue.push({ id: item.id, name: user.name, joinedAt });
+      data.queue.push({ id: item.id, name: user.name, joinedAt });
       activeIds.add(item.id);
+    }
+  }
+
+  return data;
+}
+
+/**
+ * Carga y sanea el estado guardado en disco. Si no existe o está roto, empieza
+ * limpio. El estado incluye el baño público (campos raíz) y las salas privadas
+ * permanentes en `rooms`.
+ */
+function loadState(dataFile, now, logger) {
+  if (!dataFile) return emptyState();
+
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
+  } catch (err) {
+    if (err.code !== 'ENOENT') {
+      logger.warn(`[baño-libre] No se pudo leer ${dataFile}; se empieza con el estado vacío.`);
+    }
+    return emptyState();
+  }
+
+  if (!isPlainObject(raw)) return emptyState();
+
+  const globalData = sanitizeRoomData(raw, now);
+  const state = { ...globalData, rooms: [] };
+
+  if (Array.isArray(raw.rooms)) {
+    const usedCodes = new Set();
+    for (const rawRoom of raw.rooms) {
+      if (!isPlainObject(rawRoom) || !isClientId(rawRoom.ownerId)) continue;
+      const code = typeof rawRoom.code === 'string' ? rawRoom.code.trim().toUpperCase() : '';
+      if (!ROOM_CODE_PATTERN.test(code) || usedCodes.has(code)) continue;
+
+      const data = sanitizeRoomData(rawRoom, now);
+      const ownerId = rawRoom.ownerId;
+      let owner = data.users.find((user) => user.id === ownerId) || null;
+
+      if (!owner) {
+        const baseOwner =
+          Array.from(sanitizeNameBase(rawRoom.ownerName || rawRoom.name || 'Dueño'))
+            .slice(0, MAX_NAME_LENGTH)
+            .join('')
+            .trim() || 'Dueño';
+        const keys = new Set(data.users.map((user) => nameKey(user.name)));
+        const baseChars = Array.from(baseOwner);
+        let candidate = baseOwner;
+        let suffixNumber = 2;
+        while (keys.has(nameKey(candidate))) {
+          const suffix = ` ${suffixNumber}`;
+          const room = Math.max(1, MAX_NAME_LENGTH - Array.from(suffix).length);
+          candidate = `${baseChars.slice(0, room).join('').trim()}${suffix}`;
+          suffixNumber += 1;
+        }
+        const timestamp = now();
+        owner = { id: ownerId, name: candidate, points: 0, earlyExits: 0, createdAt: timestamp, updatedAt: timestamp };
+        data.users.push(owner);
+      }
+
+      usedCodes.add(code);
+      state.rooms.push({
+        code,
+        name: cleanRoomName(rawRoom.name) || `Baño privado de ${owner.name}`,
+        ownerId,
+        ownerName: owner.name,
+        createdAt: Number.isFinite(rawRoom.createdAt) && rawRoom.createdAt > 0 ? rawRoom.createdAt : now(),
+        occupant: data.occupant,
+        queue: data.queue,
+        users: data.users,
+      });
     }
   }
 
@@ -307,31 +403,71 @@ function createApp(options = {}) {
 
   const state = loadState(dataFile, now, logger);
   const instanceId = typeof options.instanceId === 'string' ? options.instanceId : crypto.randomUUID();
-  const sseClients = new Set();
-  const alarmTimers = new Map();
+  const sseClients = new Map(); // res -> roomKey
+  const alarmTimers = new Map(); // roomKey -> Map(level -> timer)
   let revision = 0;
   let updatedAt = now();
   let closed = false;
 
-  function findUserById(id) {
-    return state.users.find((user) => user.id === id) || null;
+  /** Clave interna de una sala: «public» para el baño público o el código de la privada. */
+  function roomKey(room) {
+    return room === state ? PUBLIC_ROOM_KEY : room.code;
   }
 
-  /** Devuelve el usuario que ya usa esa clave de nombre (excluyendo opcionalmente a uno). */
-  function findNameOwner(key, exceptId = null) {
-    return state.users.find((user) => user.id !== exceptId && nameKey(user.name) === key) || null;
+  /** Resuelve el parámetro `room` de la API a la sala correspondiente. */
+  function resolveRoom(rawCode) {
+    const code = parseRoomParam(rawCode);
+    if (code === null) return state;
+    if (!ROOM_CODE_PATTERN.test(code)) {
+      throw new ApiError(404, 'ROOM_NOT_FOUND', 'El baño privado no existe o el código no es válido.');
+    }
+    const room = state.rooms.find((item) => item.code === code);
+    if (!room) {
+      throw new ApiError(404, 'ROOM_NOT_FOUND', 'El baño privado no existe o el código no es válido.');
+    }
+    return room;
   }
 
-  function requireRegistered(clientId) {
-    const user = findUserById(clientId);
+  function roomMeta(room) {
+    if (room === state) {
+      return {
+        code: null,
+        scope: 'public',
+        name: 'Baño público',
+        ownerName: null,
+        createdAt: null,
+        urlPath: '/',
+      };
+    }
+    return {
+      code: room.code,
+      scope: 'private',
+      name: room.name,
+      ownerName: room.ownerName,
+      createdAt: room.createdAt,
+      urlPath: `/sala/${room.code}`,
+    };
+  }
+
+  function findUserById(room, id) {
+    return room.users.find((user) => user.id === id) || null;
+  }
+
+  /** Devuelve el usuario de la sala que ya usa esa clave de nombre (excluyendo opcionalmente a uno). */
+  function findNameOwner(room, key, exceptId = null) {
+    return room.users.find((user) => user.id !== exceptId && nameKey(user.name) === key) || null;
+  }
+
+  function requireRegistered(room, clientId) {
+    const user = findUserById(room, clientId);
     if (!user) {
       throw new ApiError(409, 'NOT_REGISTERED', 'Primero elige un nombre disponible.');
     }
     return user;
   }
 
-  function buildLeaderboard() {
-    return [...state.users]
+  function buildLeaderboard(room) {
+    return [...room.users]
       .sort(
         (a, b) =>
           b.points - a.points ||
@@ -347,24 +483,25 @@ function createApp(options = {}) {
       }));
   }
 
-  function publicState() {
-    const occ = state.occupant;
+  function publicState(room = state) {
+    const occ = room.occupant;
     return {
       instanceId,
       serverNow: now(),
       revision,
       updatedAt,
+      room: roomMeta(room),
       bathroom: {
         occupied: Boolean(occ),
         occupant: occ ? { id: occ.id, name: occ.name, startedAt: occ.startedAt } : null,
       },
-      queue: state.queue.map((item) => ({
+      queue: room.queue.map((item) => ({
         id: item.id,
         name: item.name,
         joinedAt: item.joinedAt,
       })),
-      headId: !occ && state.queue.length > 0 ? state.queue[0].id : null,
-      leaderboard: buildLeaderboard(),
+      headId: !occ && room.queue.length > 0 ? room.queue[0].id : null,
+      leaderboard: buildLeaderboard(room),
       scoring: {
         earlyExitTargetMinutes: EARLY_EXIT_TARGET_MINUTES,
         pointsPerMinute: POINTS_PER_MINUTE,
@@ -376,7 +513,22 @@ function createApp(options = {}) {
   function persist() {
     if (!dataFile) return;
     const payload = JSON.stringify(
-      { version: 2, occupant: state.occupant, queue: state.queue, users: state.users },
+      {
+        version: 3,
+        occupant: state.occupant,
+        queue: state.queue,
+        users: state.users,
+        rooms: state.rooms.map((room) => ({
+          code: room.code,
+          name: room.name,
+          ownerId: room.ownerId,
+          ownerName: room.ownerName,
+          createdAt: room.createdAt,
+          occupant: room.occupant,
+          queue: room.queue,
+          users: room.users,
+        })),
+      },
       null,
       2
     );
@@ -405,14 +557,16 @@ function createApp(options = {}) {
     }
   }
 
-  function broadcast(event, data) {
+  /** Difunde un evento solo a los clientes conectados a la sala indicada. */
+  function broadcast(key, event, data) {
     let payload;
     try {
       payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     } catch {
       return;
     }
-    for (const res of [...sseClients]) {
+    for (const [res, clientKey] of [...sseClients.entries()]) {
+      if (clientKey !== key) continue;
       if (res.destroyed || res.writableEnded) {
         sseClients.delete(res);
         continue;
@@ -425,32 +579,46 @@ function createApp(options = {}) {
     }
   }
 
-  function clearAlarmTimers() {
-    for (const timer of alarmTimers.values()) clearTimeout(timer);
+  function clearAlarmTimers(room) {
+    const key = roomKey(room);
+    const timers = alarmTimers.get(key);
+    if (!timers) return;
+    for (const timer of timers.values()) clearTimeout(timer);
+    alarmTimers.delete(key);
+  }
+
+  function clearAllAlarmTimers() {
+    for (const timers of alarmTimers.values()) {
+      for (const timer of timers.values()) clearTimeout(timer);
+    }
     alarmTimers.clear();
   }
 
   /**
-   * Programa los avisos del ocupante actual. Los umbrales ya vencidos no se
-   * reemiten al reiniciar el servidor: el cliente los recupera con startedAt.
+   * Programa los avisos del ocupante actual de una sala. Los umbrales ya
+   * vencidos no se reemiten al reiniciar: el cliente los recupera con startedAt.
    */
-  function scheduleAlarmTimers() {
-    clearAlarmTimers();
-    const occ = state.occupant;
+  function scheduleAlarmTimers(room) {
+    const key = roomKey(room);
+    clearAlarmTimers(room);
+    const occ = room.occupant;
     if (!occ) return;
 
     const occupantId = occ.id;
     const startedAt = occ.startedAt;
+    const timers = new Map();
 
     for (const threshold of thresholds) {
       const delay = startedAt + threshold.afterMs - now();
       if (!Number.isFinite(delay) || delay <= 0) continue;
 
       const timer = setTimeout(() => {
-        alarmTimers.delete(threshold.level);
-        const current = state.occupant;
+        timers.delete(threshold.level);
+        if (timers.size === 0 && alarmTimers.get(key) === timers) alarmTimers.delete(key);
+        const current = room.occupant;
         if (!current || current.id !== occupantId || current.startedAt !== startedAt) return;
-        broadcast('alarm', {
+        broadcast(key, 'alarm', {
+          room: key === PUBLIC_ROOM_KEY ? null : key,
           occupantId,
           startedAt,
           level: threshold.level,
@@ -459,16 +627,18 @@ function createApp(options = {}) {
       }, delay);
 
       if (typeof timer.unref === 'function') timer.unref();
-      alarmTimers.set(threshold.level, timer);
+      timers.set(threshold.level, timer);
     }
+
+    if (timers.size > 0) alarmTimers.set(key, timers);
   }
 
-  function commit({ reschedule = false } = {}) {
+  function commit(room, { reschedule = false } = {}) {
     revision += 1;
     updatedAt = now();
     persist();
-    if (reschedule) scheduleAlarmTimers();
-    broadcast('state', publicState());
+    if (reschedule) scheduleAlarmTimers(room);
+    broadcast(roomKey(room), 'state', publicState(room));
   }
 
   // ---------------------------------------------------------------- acciones
@@ -479,87 +649,92 @@ function createApp(options = {}) {
    * al renombrarse. También actualiza su nombre en el baño y en la cola.
    */
   function registerClient(body) {
+    const room = resolveRoom(body && body.room);
     const clientId = requireClientId(body);
     const name = requireName(body);
     const key = nameKey(name);
 
-    const owner = findNameOwner(key, clientId);
+    const owner = findNameOwner(room, key, clientId);
     if (owner) {
       throw new ApiError(409, 'NAME_TAKEN', `El nombre «${owner.name}» ya está en uso. Elige otro.`);
     }
 
-    let user = findUserById(clientId);
+    let user = findUserById(room, clientId);
     const created = !user;
     let renamed = false;
 
     if (!user) {
       const timestamp = now();
       user = { id: clientId, name, points: 0, earlyExits: 0, createdAt: timestamp, updatedAt: timestamp };
-      state.users.push(user);
+      room.users.push(user);
     } else if (user.name !== name) {
       user.name = name;
       user.updatedAt = now();
       renamed = true;
     }
 
-    if (state.occupant && state.occupant.id === clientId) state.occupant.name = user.name;
-    const queued = state.queue.find((item) => item.id === clientId);
+    if (room.occupant && room.occupant.id === clientId) room.occupant.name = user.name;
+    const queued = room.queue.find((item) => item.id === clientId);
     if (queued) queued.name = user.name;
+    if (room !== state && room.ownerId === clientId) room.ownerName = user.name;
 
-    if (created || renamed) commit();
+    if (created || renamed) commit(room);
 
     return {
       registered: true,
       created,
       renamed,
       user: { id: user.id, name: user.name, points: user.points, earlyExits: user.earlyExits },
+      state: publicState(room),
     };
   }
 
   function occupy(body) {
+    const room = resolveRoom(body && body.room);
     const clientId = requireClientId(body);
-    const user = requireRegistered(clientId);
-    const current = state.occupant;
+    const user = requireRegistered(room, clientId);
+    const current = room.occupant;
 
     if (current) {
       if (current.id === clientId) {
-        return { occupied: true, already: true };
+        return { occupied: true, already: true, state: publicState(room) };
       }
       throw new ApiError(409, 'OCCUPIED', 'El baño está ocupado. Puedes unirte a la lista de espera.');
     }
 
-    const head = state.queue[0];
+    const head = room.queue[0];
 
     if (head && head.id !== clientId) {
       throw new ApiError(409, 'NOT_YOUR_TURN', `Es el turno de ${head.name}. Respeta el orden de la lista.`);
     }
 
     if (head && head.id === clientId) {
-      state.queue.shift();
+      room.queue.shift();
     } else {
-      const idx = state.queue.findIndex((item) => item.id === clientId);
-      if (idx !== -1) state.queue.splice(idx, 1);
+      const idx = room.queue.findIndex((item) => item.id === clientId);
+      if (idx !== -1) room.queue.splice(idx, 1);
     }
 
-    state.occupant = { id: clientId, name: user.name, startedAt: now() };
-    commit({ reschedule: true });
-    return { occupied: true, already: false };
+    room.occupant = { id: clientId, name: user.name, startedAt: now() };
+    commit(room, { reschedule: true });
+    return { occupied: true, already: false, state: publicState(room) };
   }
 
   function joinQueue(body) {
+    const room = resolveRoom(body && body.room);
     const clientId = requireClientId(body);
-    const user = requireRegistered(clientId);
+    const user = requireRegistered(room, clientId);
 
-    if (state.occupant && state.occupant.id === clientId) {
+    if (room.occupant && room.occupant.id === clientId) {
       throw new ApiError(409, 'ALREADY_OCCUPANT', 'Ya estás usando el baño.');
     }
 
-    const existing = state.queue.find((item) => item.id === clientId);
+    const existing = room.queue.find((item) => item.id === clientId);
     if (existing) {
-      return { joined: true, already: true };
+      return { joined: true, already: true, state: publicState(room) };
     }
 
-    if (!state.occupant && state.queue.length === 0) {
+    if (!room.occupant && room.queue.length === 0) {
       throw new ApiError(
         409,
         'BATHROOM_FREE',
@@ -567,36 +742,39 @@ function createApp(options = {}) {
       );
     }
 
-    state.queue.push({ id: clientId, name: user.name, joinedAt: now() });
-    commit();
-    return { joined: true, already: false };
+    room.queue.push({ id: clientId, name: user.name, joinedAt: now() });
+    commit(room);
+    return { joined: true, already: false, state: publicState(room) };
   }
 
   function leaveQueue(body) {
+    const room = resolveRoom(body && body.room);
     const clientId = requireClientId(body);
-    requireRegistered(clientId);
-    const idx = state.queue.findIndex((item) => item.id === clientId);
-    if (idx === -1) return { left: false };
-    state.queue.splice(idx, 1);
-    commit();
-    return { left: true };
+    requireRegistered(room, clientId);
+    const idx = room.queue.findIndex((item) => item.id === clientId);
+    if (idx === -1) return { left: false, state: publicState(room) };
+    room.queue.splice(idx, 1);
+    commit(room);
+    return { left: true, state: publicState(room) };
   }
 
   function exitBathroom(body) {
+    const room = resolveRoom(body && body.room);
     const clientId = requireClientId(body);
-    const current = state.occupant;
+    const current = room.occupant;
 
     if (!current) {
-      const existing = findUserById(clientId);
+      const existing = findUserById(room, clientId);
       return {
         forced: false,
         alreadyFree: true,
         pointsEarned: 0,
         totalPoints: existing ? existing.points : null,
+        state: publicState(room),
       };
     }
 
-    const actor = requireRegistered(clientId);
+    const actor = requireRegistered(room, clientId);
     const forced = current.id !== clientId;
     let pointsEarned = 0;
     let elapsedMs = null;
@@ -614,22 +792,24 @@ function createApp(options = {}) {
       }
     }
 
-    state.occupant = null;
-    commit({ reschedule: true });
+    room.occupant = null;
+    commit(room, { reschedule: true });
     return {
       forced,
       alreadyFree: false,
       pointsEarned,
       elapsedMs,
       totalPoints: actor.points,
+      state: publicState(room),
     };
   }
 
   function skipHead(body) {
+    const room = resolveRoom(body && body.room);
     const clientId = requireClientId(body);
-    requireRegistered(clientId);
+    requireRegistered(room, clientId);
 
-    if (state.occupant) {
+    if (room.occupant) {
       throw new ApiError(
         409,
         'OCCUPIED',
@@ -637,15 +817,75 @@ function createApp(options = {}) {
       );
     }
 
-    const head = state.queue[0];
-    if (!head) return { skipped: false };
+    const head = room.queue[0];
+    if (!head) return { skipped: false, state: publicState(room) };
     if (head.id === clientId) {
       throw new ApiError(409, 'CANNOT_SKIP_SELF', 'Para ceder tu turno, usa «Dejar mi turno».');
     }
 
-    state.queue.shift();
-    commit();
-    return { skipped: true, skippedClient: { id: head.id, name: head.name } };
+    room.queue.shift();
+    commit(room);
+    return { skipped: true, skippedClient: { id: head.id, name: head.name }, state: publicState(room) };
+  }
+
+  /**
+   * Crea una sala de baño privada y permanente con un código aleatorio de 6
+   * caracteres alfanuméricos. El creador queda como propietario y primer usuario.
+   */
+  function createRoom(body) {
+    const clientId = requireClientId(body);
+    const name = requireName(body);
+
+    const owned = state.rooms.filter((room) => room.ownerId === clientId).length;
+    if (owned >= MAX_ROOMS_PER_OWNER) {
+      throw new ApiError(
+        409,
+        'ROOM_LIMIT',
+        `Puedes crear hasta ${MAX_ROOMS_PER_OWNER} baños privados por usuario.`
+      );
+    }
+
+    const existingCodes = new Set(state.rooms.map((room) => room.code));
+    const code = generateRoomCode(existingCodes);
+    const timestamp = now();
+    const room = {
+      code,
+      name: `Baño privado de ${name}`,
+      ownerId: clientId,
+      ownerName: name,
+      createdAt: timestamp,
+      occupant: null,
+      queue: [],
+      users: [{ id: clientId, name, points: 0, earlyExits: 0, createdAt: timestamp, updatedAt: timestamp }],
+    };
+
+    state.rooms.push(room);
+    revision += 1;
+    updatedAt = timestamp;
+    persist();
+
+    return {
+      created: true,
+      room: roomMeta(room),
+      urlPath: `/sala/${code}`,
+      state: publicState(room),
+    };
+  }
+
+  function listRooms(ownerId) {
+    if (!isClientId(ownerId)) {
+      throw new ApiError(400, 'INVALID_CLIENT', 'Identificador de cliente no válido.');
+    }
+    return state.rooms
+      .filter((room) => room.ownerId === ownerId)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map((room) => ({
+        code: room.code,
+        name: room.name,
+        ownerName: room.ownerName,
+        createdAt: room.createdAt,
+        urlPath: `/sala/${room.code}`,
+      }));
   }
 
   const actions = {
@@ -655,11 +895,12 @@ function createApp(options = {}) {
     '/api/leave': leaveQueue,
     '/api/exit': exitBathroom,
     '/api/skip-head': skipHead,
+    '/api/rooms': createRoom,
   };
 
   // -------------------------------------------------------------------- SSE
 
-  function handleEvents(req, res) {
+  function handleEvents(req, res, key, room) {
     if (req.socket && typeof req.socket.setTimeout === 'function') req.socket.setTimeout(0);
     if (req.socket && typeof req.socket.setNoDelay === 'function') req.socket.setNoDelay(true);
 
@@ -670,8 +911,8 @@ function createApp(options = {}) {
       'X-Accel-Buffering': 'no',
     });
     res.write(`retry: ${SSE_RETRY_MS}\n\n`);
-    sseClients.add(res);
-    sseSend(res, 'state', publicState());
+    sseClients.set(res, key);
+    sseSend(res, 'state', publicState(room));
 
     let cleaned = false;
     const cleanup = () => {
@@ -687,20 +928,28 @@ function createApp(options = {}) {
 
   // ---------------------------------------------------------------- HTTP API
 
-  async function handleApi(req, res, method, pathname) {
+  async function handleApi(req, res, method, pathname, url) {
     if (pathname === '/api/state') {
       if (method !== 'GET' && method !== 'HEAD') {
         throw new ApiError(405, 'METHOD_NOT_ALLOWED', 'Método no permitido.');
       }
-      return sendJson(res, 200, publicState());
+      const room = resolveRoom(url.searchParams.get('room'));
+      return sendJson(res, 200, publicState(room));
     }
 
     if (pathname === '/api/events') {
       if (method !== 'GET') {
         throw new ApiError(405, 'METHOD_NOT_ALLOWED', 'Método no permitido.');
       }
-      handleEvents(req, res);
+      const room = resolveRoom(url.searchParams.get('room'));
+      handleEvents(req, res, roomKey(room), room);
       return undefined;
+    }
+
+    // Lista de salas privadas propiedad de un cliente (para «Mis baños privados»).
+    if (pathname === '/api/rooms' && method === 'GET') {
+      const rooms = listRooms(url.searchParams.get('owner') || '');
+      return sendJson(res, 200, { ok: true, rooms });
     }
 
     const action = Object.prototype.hasOwnProperty.call(actions, pathname) ? actions[pathname] : null;
@@ -713,7 +962,8 @@ function createApp(options = {}) {
 
     const body = await readJsonBody(req);
     const result = action(body);
-    sendJson(res, 200, { ok: true, ...result, state: publicState() });
+    // Cada acción devuelve su propio `state` (el de la sala sobre la que actúa).
+    sendJson(res, 200, { ok: true, ...result });
     return undefined;
   }
 
@@ -733,7 +983,9 @@ function createApp(options = {}) {
       return;
     }
 
-    const relative = decoded === '/' ? '/index.html' : decoded;
+    // Tanto la raíz como /sala/CODIGO sirven la misma SPA; el cliente detecta la sala.
+    const isRoomPage = /^\/sala\/[A-Za-z0-9]{1,12}\/?$/.test(decoded);
+    const relative = decoded === '/' || isRoomPage ? '/index.html' : decoded;
     const filePath = path.resolve(PUBLIC_DIR, `.${relative}`);
 
     if (filePath !== PUBLIC_DIR && !filePath.startsWith(PUBLIC_DIR + path.sep)) {
@@ -775,13 +1027,14 @@ function createApp(options = {}) {
 
   async function handler(req, res) {
     const method = String(req.method || 'GET').toUpperCase();
-    let pathname;
+    let parsedUrl;
     try {
-      pathname = new URL(req.url || '/', 'http://localhost').pathname;
+      parsedUrl = new URL(req.url || '/', 'http://localhost');
     } catch {
       sendText(res, 400, 'Solicitud no válida.');
       return;
     }
+    const pathname = parsedUrl.pathname;
 
     // Comprobación de salud para plataformas de despliegue (Render, Railway, Docker…).
     if (pathname === '/healthz') {
@@ -795,7 +1048,7 @@ function createApp(options = {}) {
 
     if (pathname.startsWith('/api/')) {
       try {
-        await handleApi(req, res, method, pathname);
+        await handleApi(req, res, method, pathname, parsedUrl);
       } catch (err) {
         if (res.headersSent) {
           if (!res.writableEnded) res.end();
@@ -831,7 +1084,7 @@ function createApp(options = {}) {
   }
 
   const heartbeat = setInterval(() => {
-    for (const res of [...sseClients]) {
+    for (const res of [...sseClients.keys()]) {
       if (res.destroyed || res.writableEnded) {
         sseClients.delete(res);
         continue;
@@ -855,14 +1108,15 @@ function createApp(options = {}) {
   }, HEARTBEAT_MS);
   if (typeof heartbeat.unref === 'function') heartbeat.unref();
 
-  scheduleAlarmTimers();
+  scheduleAlarmTimers(state);
+  for (const room of state.rooms) scheduleAlarmTimers(room);
 
   function close() {
     if (closed) return;
     closed = true;
     clearInterval(heartbeat);
-    clearAlarmTimers();
-    for (const res of [...sseClients]) {
+    clearAllAlarmTimers();
+    for (const res of [...sseClients.keys()]) {
       try {
         res.end();
       } catch {
@@ -997,8 +1251,13 @@ module.exports = {
   DEFAULT_THRESHOLDS,
   EARLY_EXIT_TARGET_MINUTES,
   MAX_NAME_LENGTH,
+  MAX_ROOMS_PER_OWNER,
+  MAX_ROOM_NAME_LENGTH,
   MIN_POINTS_USE_MS,
   POINTS_PER_MINUTE,
+  ROOM_CODE_ALPHABET,
+  ROOM_CODE_LENGTH,
+  ROOM_CODE_PATTERN,
   cleanName,
   createApp,
   getLanUrls,
