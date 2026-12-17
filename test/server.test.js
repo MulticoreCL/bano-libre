@@ -9,6 +9,7 @@ const path = require('node:path');
 const {
   EARLY_EXIT_TARGET_MINUTES,
   MAX_NAME_LENGTH,
+  MIN_POINTS_USE_MS,
   startServer,
   cleanName,
   nameKey,
@@ -170,18 +171,22 @@ test('utilidades: nombres, claves, puntos y URLs de red', () => {
   assert.equal(nameKey('Peña'), nameKey('PENA'));
   assert.notEqual(nameKey('Ana'), nameKey('Ana 2'));
 
-  // Puntos: 10 puntos menos 1 por cada minuto completo dentro del baño
-  assert.equal(pointsForExit(0), 10);
-  assert.equal(pointsForExit(1), 10);
-  assert.equal(pointsForExit(59_999), 10);
-  assert.equal(pointsForExit(60_000), 9);
+  // Puntos: solo se generan tras 1 minuto de uso; desde ahí, 10 menos 1 por
+  // cada minuto completo dentro del baño.
+  assert.equal(MIN_POINTS_USE_MS, 60_000);
+  assert.equal(pointsForExit(0), 0);
+  assert.equal(pointsForExit(1), 0);
+  assert.equal(pointsForExit(30_000), 0);
+  assert.equal(pointsForExit(59_999), 0, 'Antes de 1 minuto no se generan puntos');
+  assert.equal(pointsForExit(60_000), 9, 'Al cumplir 1 minuto empiezan a generarse puntos');
+  assert.equal(pointsForExit(60_001), 9);
   assert.equal(pointsForExit(7 * 60_000), 3);
   assert.equal(pointsForExit(7 * 60_000 + 59_999), 3);
   assert.equal(pointsForExit(9 * 60_000 + 59_999), 1);
   assert.equal(pointsForExit(10 * 60_000), 0);
   assert.equal(pointsForExit(15 * 60_000), 0);
-  assert.equal(pointsForExit(-500), 10);
-  assert.equal(pointsForExit(Number.NaN), 10);
+  assert.equal(pointsForExit(-500), 0);
+  assert.equal(pointsForExit(Number.NaN), 0);
 
   const urls = getLanUrls(4321);
   assert.ok(Array.isArray(urls));
@@ -200,7 +205,7 @@ test('flujo completo de turnos, cola, prioridad y registro', async (t) => {
   assert.deepEqual(initial.data.queue, []);
   assert.equal(initial.data.headId, null);
   assert.deepEqual(initial.data.leaderboard, []);
-  assert.deepEqual(initial.data.scoring, { earlyExitTargetMinutes: 10, pointsPerMinute: 1 });
+  assert.deepEqual(initial.data.scoring, { earlyExitTargetMinutes: 10, pointsPerMinute: 1, minUseMs: 60_000 });
   assert.equal(typeof initial.data.instanceId, 'string');
   assert.ok(initial.data.instanceId.length > 8);
   assert.ok(Number.isFinite(initial.data.serverNow));
@@ -279,8 +284,8 @@ test('flujo completo de turnos, cola, prioridad y registro', async (t) => {
   assert.equal(exitA.status, 200);
   assert.equal(exitA.data.forced, false);
   assert.equal(exitA.data.alreadyFree, false);
-  assert.equal(exitA.data.pointsEarned, 10, 'Salir dentro del primer minuto da 10 puntos');
-  assert.equal(exitA.data.totalPoints, 10);
+  assert.equal(exitA.data.pointsEarned, 0, 'Salir antes de 1 minuto no genera puntos');
+  assert.equal(exitA.data.totalPoints, 0);
   assert.equal(exitA.data.state.bathroom.occupied, false);
   assert.equal(exitA.data.state.headId, B);
   assert.deepEqual(
@@ -290,7 +295,7 @@ test('flujo completo de turnos, cola, prioridad y registro', async (t) => {
   assert.deepEqual(
     exitA.data.state.leaderboard.map((u) => [u.rank, u.name, u.points, u.earlyExits]),
     [
-      [1, 'Ana María', 10, 1],
+      [1, 'Ana María', 0, 0],
       [2, 'Beto', 0, 0],
       [3, 'Carla', 0, 0],
     ]
@@ -315,17 +320,16 @@ test('flujo completo de turnos, cola, prioridad y registro', async (t) => {
   assert.equal(skipWhileBusy.status, 409);
   assert.equal(skipWhileBusy.data.code, 'OCCUPIED');
 
-  // B sale; baño libre con C como cabeza
+  // B sale; baño libre con C como cabeza. Ninguno de los dos usos llegó al minuto.
   const exitB = await post(base, '/api/exit', { clientId: B });
   assert.equal(exitB.data.forced, false);
-  assert.equal(exitB.data.pointsEarned, 10);
+  assert.equal(exitB.data.pointsEarned, 0);
   assert.equal(exitB.data.state.headId, C);
-  // Empate a 10 pts y 1 salida anticipada: el desempate alfabético deja a Ana primero
   assert.deepEqual(
     exitB.data.state.leaderboard.map((u) => [u.rank, u.name, u.points, u.earlyExits]),
     [
-      [1, 'Ana María', 10, 1],
-      [2, 'Beto', 10, 1],
+      [1, 'Ana María', 0, 0],
+      [2, 'Beto', 0, 0],
       [3, 'Carla', 0, 0],
     ]
   );
@@ -361,12 +365,11 @@ test('flujo completo de turnos, cola, prioridad y registro', async (t) => {
   assert.deepEqual(occA2.data.state.queue, []);
 
   const exitA2 = await post(base, '/api/exit', { clientId: A });
-  assert.equal(exitA2.data.pointsEarned, 10);
-  assert.equal(exitA2.data.totalPoints, 20);
+  assert.equal(exitA2.data.pointsEarned, 0);
+  assert.equal(exitA2.data.totalPoints, 0);
   assert.equal(exitA2.data.state.bathroom.occupied, false);
   assert.equal(exitA2.data.state.headId, null);
-  assert.equal(exitA2.data.state.leaderboard[0].name, 'Ana María');
-  assert.equal(exitA2.data.state.leaderboard[0].points, 20);
+  assert.equal(exitA2.data.state.leaderboard.every((u) => u.points === 0 && u.earlyExits === 0), true);
 
   // Salir sin baño ocupado es idempotente
   const exitAgain = await post(base, '/api/exit', { clientId: A });
@@ -456,7 +459,7 @@ test('nombres únicos (sin distinguir mayúsculas ni acentos) y máximo 15 carac
   assert.equal(invalidId.data.code, 'INVALID_CLIENT');
 });
 
-test('puntos por salir antes de 10 min, clasificación global y renombrado', async (t) => {
+test('puntos solo tras 1 min de uso, clasificación global y renombrado', async (t) => {
   let clock = 1_000_000;
   const advance = (ms) => {
     clock += ms;
@@ -485,18 +488,36 @@ test('puntos por salir antes de 10 min, clasificación global y renombrado', asy
     ]
   );
 
-  // B: sale dentro del primer minuto (59 s) -> 10 pts
+  // B: 1 min 20 s dentro -> ya puntúa: 10 - 1 = 9 pts
   await post(base, '/api/occupy', { clientId: B });
-  advance(59_000);
+  advance(60_000 + 20_000);
   exit = await post(base, '/api/exit', { clientId: B });
-  assert.equal(exit.data.elapsedMs, 59_000);
-  assert.equal(exit.data.pointsEarned, 10);
-  assert.equal(exit.data.totalPoints, 10);
+  assert.equal(exit.data.elapsedMs, 80_000);
+  assert.equal(exit.data.pointsEarned, 9);
+  assert.equal(exit.data.totalPoints, 9);
   board = exit.data.state.leaderboard;
   assert.deepEqual(
     board.map((u) => [u.name, u.points]),
     [
-      ['Beto', 10],
+      ['Beto', 9],
+      ['Ana', 7],
+      ['Carla', 0],
+    ]
+  );
+
+  // C: 59,999 s dentro -> todavía no se generan puntos
+  await post(base, '/api/occupy', { clientId: C });
+  advance(59_999);
+  exit = await post(base, '/api/exit', { clientId: C });
+  assert.equal(exit.data.elapsedMs, 59_999);
+  assert.equal(exit.data.pointsEarned, 0, 'Antes de 1 minuto no se generan puntos');
+  assert.equal(exit.data.totalPoints, 0);
+  let carlaRow = exit.data.state.leaderboard.find((u) => u.id === C);
+  assert.deepEqual([carlaRow.points, carlaRow.earlyExits], [0, 0]);
+  assert.deepEqual(
+    exit.data.state.leaderboard.map((u) => [u.name, u.points]),
+    [
+      ['Beto', 9],
       ['Ana', 7],
       ['Carla', 0],
     ]
@@ -527,27 +548,37 @@ test('puntos por salir antes de 10 min, clasificación global y renombrado', asy
   exit = await post(base, '/api/exit', { clientId: B });
   assert.equal(exit.data.forced, true);
   assert.equal(exit.data.pointsEarned, 0);
-  assert.equal(exit.data.totalPoints, 10, 'Beto conserva sus 10 puntos');
+  assert.equal(exit.data.totalPoints, 9, 'Beto conserva sus 9 puntos');
   anaRow = exit.data.state.leaderboard.find((u) => u.id === A);
   assert.deepEqual([anaRow.points, anaRow.earlyExits], [8, 2], 'Ana no suma nada en una salida forzada');
 
-  // C: dos usos puntuados (10 + 1) lo colocan líder con 11 pts
+  // C: ahora sí, 1 min 30 s -> 9 pts; empata con Beto y gana el desempate alfabético
   await post(base, '/api/occupy', { clientId: C });
-  advance(30_000);
+  advance(60_000 + 30_000);
   exit = await post(base, '/api/exit', { clientId: C });
-  assert.equal(exit.data.pointsEarned, 10);
-  assert.equal(exit.data.totalPoints, 10);
+  assert.equal(exit.data.pointsEarned, 9);
+  assert.equal(exit.data.totalPoints, 9);
+  assert.deepEqual(
+    exit.data.state.leaderboard.map((u) => [u.rank, u.name, u.points, u.earlyExits]),
+    [
+      [1, 'Beto', 9, 1],
+      [2, 'Carla', 9, 1],
+      [3, 'Ana', 8, 2],
+    ]
+  );
+
+  // C: segundo uso a los 9 min 50 s -> 1 pt más y lidera con 10 pts
   await post(base, '/api/occupy', { clientId: C });
   advance(9 * 60_000 + 50_000);
   exit = await post(base, '/api/exit', { clientId: C });
   assert.equal(exit.data.pointsEarned, 1);
-  assert.equal(exit.data.totalPoints, 11);
+  assert.equal(exit.data.totalPoints, 10);
   board = exit.data.state.leaderboard;
   assert.deepEqual(
     board.map((u) => [u.rank, u.id, u.name, u.points, u.earlyExits]),
     [
-      [1, C, 'Carla', 11, 2],
-      [2, B, 'Beto', 10, 1],
+      [1, C, 'Carla', 10, 2],
+      [2, B, 'Beto', 9, 1],
       [3, A, 'Ana', 8, 2],
     ]
   );
@@ -555,9 +586,9 @@ test('puntos por salir antes de 10 min, clasificación global y renombrado', asy
   // Renombrar conserva los puntos y actualiza la clasificación
   const renamed = await register(base, C, 'Carla R.');
   assert.equal(renamed.data.renamed, true);
-  assert.equal(renamed.data.user.points, 11);
+  assert.equal(renamed.data.user.points, 10);
   assert.equal(renamed.data.state.leaderboard[0].name, 'Carla R.');
-  assert.equal(renamed.data.state.leaderboard[0].points, 11);
+  assert.equal(renamed.data.state.leaderboard[0].points, 10);
 
   // El nombre se sincroniza en el baño y en la cola sin perder puntos
   await post(base, '/api/occupy', { clientId: C });
@@ -565,17 +596,18 @@ test('puntos por salir antes de 10 min, clasificación global y renombrado', asy
   const renameOccupant = await register(base, C, 'Carla Jefa');
   assert.equal(renameOccupant.data.state.bathroom.occupant.name, 'Carla Jefa');
   assert.equal(renameOccupant.data.state.leaderboard[0].name, 'Carla Jefa');
-  assert.equal(renameOccupant.data.state.leaderboard[0].points, 11);
+  assert.equal(renameOccupant.data.state.leaderboard[0].points, 10);
   const renameQueued = await register(base, A, 'Ana María');
   assert.equal(renameQueued.data.state.queue[0].name, 'Ana María');
   assert.equal(renameQueued.data.state.leaderboard.find((u) => u.id === A).points, 8);
   assert.equal(renameQueued.data.state.leaderboard.find((u) => u.id === A).name, 'Ana María');
 
-  // La salida de Carla desde el baño suma sus puntos otra vez (10 más)
+  // Tercer uso de Carla: 1 min 05 s -> 9 pts más (total 19, 3 salidas anticipadas)
+  advance(60_000 + 5_000);
   exit = await post(base, '/api/exit', { clientId: C });
-  assert.equal(exit.data.pointsEarned, 10);
-  assert.equal(exit.data.totalPoints, 21);
-  assert.equal(exit.data.state.leaderboard[0].points, 21);
+  assert.equal(exit.data.pointsEarned, 9);
+  assert.equal(exit.data.totalPoints, 19);
+  assert.equal(exit.data.state.leaderboard[0].points, 19);
   assert.equal(exit.data.state.leaderboard[0].earlyExits, 3);
 });
 
@@ -703,16 +735,20 @@ test('persistencia en disco, puntos y recuperación tras reiniciar', async (t) =
   const { dir, dataFile } = tempDataFile();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-  const first = await launch(t, { dataFile });
+  let clock = 5_000_000;
+  const now = () => clock;
+
+  const first = await launch(t, { dataFile, now });
   await register(first.base, A, 'Ana');
   await register(first.base, B, 'Beto');
   await register(first.base, C, 'Carla');
 
-  // Ana gana 10 puntos en un uso rápido y luego vuelve a ocupar el baño
+  // Ana usa el baño 3 min 10 s y gana 7 puntos; después vuelve a ocuparlo
   await post(first.base, '/api/occupy', { clientId: A });
-  const quickExit = await post(first.base, '/api/exit', { clientId: A });
-  assert.equal(quickExit.data.pointsEarned, 10);
-  assert.equal(quickExit.data.totalPoints, 10);
+  clock += 3 * 60_000 + 10_000;
+  const scoredExit = await post(first.base, '/api/exit', { clientId: A });
+  assert.equal(scoredExit.data.pointsEarned, 7);
+  assert.equal(scoredExit.data.totalPoints, 7);
 
   await post(first.base, '/api/occupy', { clientId: A });
   const stateBefore = (await getState(first.base)).data;
@@ -729,7 +765,7 @@ test('persistencia en disco, puntos y recuperación tras reiniciar', async (t) =
   );
   assert.equal(saved.users.length, 3);
   const savedAna = saved.users.find((u) => u.id === A);
-  assert.equal(savedAna.points, 10);
+  assert.equal(savedAna.points, 7);
   assert.equal(savedAna.earlyExits, 1);
   assert.equal(savedAna.name, 'Ana');
 
@@ -737,7 +773,7 @@ test('persistencia en disco, puntos y recuperación tras reiniciar', async (t) =
   await first.handle.close();
 
   // Segundo arranque con el mismo archivo
-  const second = await launch(t, { dataFile });
+  const second = await launch(t, { dataFile, now });
   const restored = await getState(second.base);
   assert.equal(restored.data.instanceId === oldInstanceId, false);
   assert.equal(restored.data.bathroom.occupied, true);
@@ -752,7 +788,7 @@ test('persistencia en disco, puntos y recuperación tras reiniciar', async (t) =
   assert.deepEqual(
     restored.data.leaderboard.map((u) => [u.rank, u.name, u.points, u.earlyExits]),
     [
-      [1, 'Ana', 10, 1],
+      [1, 'Ana', 7, 1],
       [2, 'Beto', 0, 0],
       [3, 'Carla', 0, 0],
     ]
@@ -763,11 +799,13 @@ test('persistencia en disco, puntos y recuperación tras reiniciar', async (t) =
   assert.equal(blocked.status, 409);
   assert.equal(blocked.data.code, 'OCCUPIED');
 
+  // El temporizador sigue corriendo tras reiniciar: 2 minutos más -> 10 - 2 = 8 pts
+  clock += 2 * 60_000;
   const exitA = await post(second.base, '/api/exit', { clientId: A });
-  assert.equal(exitA.data.pointsEarned, 10);
-  assert.equal(exitA.data.totalPoints, 20);
+  assert.equal(exitA.data.pointsEarned, 8);
+  assert.equal(exitA.data.totalPoints, 15);
   assert.equal(exitA.data.state.headId, B);
-  assert.equal(exitA.data.state.leaderboard[0].points, 20);
+  assert.equal(exitA.data.state.leaderboard[0].points, 15);
   const occB = await post(second.base, '/api/occupy', { clientId: B });
   assert.equal(occB.status, 200);
   assert.equal(occB.data.state.bathroom.occupant.id, B);
@@ -783,7 +821,7 @@ test('persistencia en disco, puntos y recuperación tras reiniciar', async (t) =
     savedAgain.queue.map((p) => p.id),
     [C]
   );
-  assert.equal(savedAgain.users.find((u) => u.id === A).points, 20);
+  assert.equal(savedAgain.users.find((u) => u.id === A).points, 15);
   assert.equal(savedAgain.users.find((u) => u.id === A).earlyExits, 2);
 
   // Un archivo corrupto no impide arrancar: se empieza limpio
@@ -806,7 +844,8 @@ test('migración de un estado antiguo sin usuarios ni puntos', async (t) => {
     dataFile,
     JSON.stringify({
       version: 1,
-      occupant: { id: A, name: longName, startedAt: timestamp - 5_000 },
+      // Ocupante con más de 3 minutos de uso: al salir le corresponden 7 puntos
+      occupant: { id: A, name: longName, startedAt: timestamp - (3 * 60_000 + 10_000) },
       queue: [
         { id: B, name: longName, joinedAt: timestamp - 2_000 },
         { id: C, name: 'Carla', joinedAt: timestamp - 1_000 },
@@ -834,8 +873,8 @@ test('migración de un estado antiguo sin usuarios ni puntos', async (t) => {
   const exit = await post(base, '/api/exit', { clientId: A });
   assert.equal(exit.status, 200);
   assert.equal(exit.data.forced, false);
-  assert.equal(exit.data.pointsEarned, 10);
-  assert.equal(exit.data.state.leaderboard.find((u) => u.id === A).points, 10);
+  assert.equal(exit.data.pointsEarned, 7, '3 minutos completos dentro: 10 - 3 = 7 pts');
+  assert.equal(exit.data.state.leaderboard.find((u) => u.id === A).points, 7);
 
   const occB = await post(base, '/api/occupy', { clientId: B });
   assert.equal(occB.status, 200);
@@ -936,7 +975,11 @@ test('SSE: estado en tiempo real, alarmas 10/20/21 y cancelación al salir', asy
     { label: 'baño libre con B en cabeza' }
   );
   assert.equal(freeEvent.parsed.headId, B);
-  assert.equal(freeEvent.parsed.leaderboard.find((u) => u.id === A).points, 10);
+  assert.equal(
+    freeEvent.parsed.leaderboard.find((u) => u.id === A).points,
+    0,
+    'En esta prueba A sale antes de 1 minuto: no suma puntos'
+  );
   const countAfterExit = sseA.events.filter((e) => e.event === 'alarm').length;
 
   // B ocupa y sale antes del primer umbral: sus alarmas se cancelan y suma puntos
@@ -954,7 +997,7 @@ test('SSE: estado en tiempo real, alarmas 10/20/21 y cancelación al salir', asy
       e.parsed.revision > freeEvent.parsed.revision,
     { label: 'B sale' }
   );
-  assert.equal(bFree.parsed.leaderboard.find((u) => u.id === B).points, 10);
+  assert.equal(bFree.parsed.leaderboard.find((u) => u.id === B).points, 0, 'Uso menor a 1 minuto: 0 pts');
   const countAfterBExit = sseA.events.filter((e) => e.event === 'alarm').length;
   assert.equal(countAfterBExit, countAfterExit);
 
@@ -1013,6 +1056,32 @@ test('archivos estáticos, cabeceras y protección de rutas', async (t) => {
   assert.match(html, /id="hero-card"/);
   assert.match(html, /id="leaderboard-body"/);
   assert.match(html, /id="name-input"[^>]*maxlength="15"/);
+
+  // Pie de página: repositorio de GitHub con icono y crédito a Multicore.cl
+  assert.match(html, /id="i-github"/);
+  assert.match(
+    html,
+    /<a class="footer-github" href="https:\/\/github\.com\/MulticoreCL\/bano-libre" target="_blank" rel="noopener noreferrer"/
+  );
+  assert.match(html, /Desarrollado por\s*<a href="https:\/\/multicore\.cl" target="_blank" rel="noopener noreferrer">Multicore\.cl<\/a>/);
+
+  // Licencia CC BY-ND 4.0 con iconos oficiales y enlace a Creative Commons
+  assert.match(
+    html,
+    /<a class="footer-license__badge" href="https:\/\/creativecommons\.org\/licenses\/by-nd\/4\.0\/" target="_blank" rel="license noopener noreferrer"/
+  );
+  assert.match(html, /<img src="\/license\/cc\.svg" alt="" width="28" height="28">/);
+  assert.match(html, /<img src="\/license\/by\.svg" alt="" width="28" height="28">/);
+  assert.match(html, /<img src="\/license\/nd\.svg" alt="" width="28" height="28">/);
+  assert.match(html, /CC BY-ND 4\.0/);
+  assert.match(html, /Proyecto protegido por\s*<a href="https:\/\/creativecommons\.org\/licenses\/by-nd\/4\.0\/"[^>]*>Creative Commons/);
+
+  for (const iconPath of ['/license/cc.svg', '/license/by.svg', '/license/nd.svg', '/license/by-nd.svg']) {
+    const iconResponse = await fetch(`${base}${iconPath}`);
+    assert.equal(iconResponse.status, 200, `${iconPath} debe servirse`);
+    assert.match(iconResponse.headers.get('content-type'), /^image\/svg\+xml/);
+    assert.match(await iconResponse.text(), /<svg/);
+  }
 
   const css = await fetch(`${base}/styles.css`);
   assert.equal(css.status, 200);

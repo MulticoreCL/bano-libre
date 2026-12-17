@@ -4,6 +4,7 @@ Lista de espera para el baño compartido que funciona en tu **red local**, sin d
 
 - **Repositorio:** [github.com/MulticoreCL/bano-libre](https://github.com/MulticoreCL/bano-libre)
 - **App online:** [bano-libre.onrender.com](https://bano-libre.onrender.com) (plan gratuito de Render: puede tardar unos segundos en despertar tras inactividad y el estado, incluida la clasificación, se reinicia si el servicio se reinicia o redespliega)
+- **Licencia:** [Creative Commons BY-ND 4.0](https://creativecommons.org/licenses/by-nd/4.0/) · proyecto protegido por Creative Commons
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/MulticoreCL/bano-libre)
 
@@ -31,8 +32,8 @@ Lista de espera para el baño compartido que funciona en tu **red local**, sin d
   <img src="docs/captura-alarma.png" alt="Estado de alarma continua a los 21 minutos" width="720">
 </p>
 
-- **Salida normal con puntos**: «Salir del baño» detiene las alarmas, pasa el turno y suma puntos si sales antes de los 10 minutos.
-- **Sistema de puntos**: empiezas con 10 pts por uso y pierdes 1 por cada minuto completo dentro del baño. Salir a los 7 min da 3 pts; salir dentro del primer minuto da 10 pts; a partir de los 10 min ya no puntúa. La vista previa «Si sales ahora ganas +X puntos» se actualiza en directo.
+- **Salida normal con puntos**: «Salir del baño» detiene las alarmas, pasa el turno y suma puntos si llevas al menos 1 minuto dentro y sales antes de los 10.
+- **Sistema de puntos**: los puntos se comienzan a generar **después de 1 minuto de uso**. Desde ahí ganas 10 pts menos 1 por cada minuto completo dentro: a los 7 min ganas 3 pts; a partir de los 10 min ya no puntúa. Antes de 1 minuto no se suma nada. La vista previa muestra una cuenta atrás («Los puntos se activan en 00:45») y luego «Si sales ahora ganas +X puntos» en directo.
 - **Clasificación global**: tabla de usuarios mejor puntuados, ordenada por puntos totales (desempate por salidas anticipadas y nombre), con el puesto y los puntos propios resaltados. Se actualiza al instante en todas las pantallas.
 - **Nombres únicos y cortos**: máximo **15 caracteres**; no se permiten nombres repetidos aunque cambien mayúsculas, acentos o espacios. Puedes cambiar tu nombre y conservas tus puntos.
 - **Salida forzada**: «El baño ya está libre» permite liberar el baño si quien lo ocupaba olvidó marcar su salida. Pide confirmación, también detiene las alarmas del ocupante anterior y **no reparte puntos**.
@@ -136,7 +137,7 @@ Baño Libre no tiene login: cualquier persona que tenga la URL puede ocupar el b
 2. **Si el baño está libre y no hay fila**: pulsa «Ocupar el baño». El temporizador arranca en ese momento y verás cuántos puntos ganarías si sales ahora.
 3. **Si está ocupado**: pulsa «Unirme a la lista». Verás tu posición y cuánto llevas esperando.
 4. **Cuando el baño quede libre**, la primera persona de la lista recibe «¡Es tu turno!» con las opciones «Entrar al baño» o «Dejar mi turno». Las demás ven quién tiene el turno.
-5. **Al terminar**, pulsa «Salir del baño». Se detienen las alarmas, la siguiente persona recibe su aviso al instante y, si saliste antes de 10 minutos, sumas puntos y subes en la clasificación.
+5. **Al terminar**, pulsa «Salir del baño». Se detienen las alarmas, la siguiente persona recibe su aviso al instante y, si llevabas más de 1 minuto y saliste antes de los 10, sumas puntos y subes en la clasificación.
 6. **Si alguien no entra o no sale**:
    - Si el baño está libre pero la cabeza de la lista no aparece, cualquier otra persona puede pulsar «Saltar el turno de…».
    - Si el baño sigue ocupado pero la persona ya salió físicamente, pulsa «El baño ya está libre». Se detendrán las alarmas del ocupante anterior y no se otorgan puntos por esa salida.
@@ -149,13 +150,15 @@ Baño Libre no tiene login: cualquier persona que tenga la URL puede ocupar el b
 
 ### Cómo se ganan puntos
 
-- Cada uso voluntario empieza con **10 puntos** y pierdes **1 punto por cada minuto completo** que estés dentro del baño:
-  - Salir dentro del primer minuto (0:00–0:59): **+10 pts**.
-  - Salir entre 1:00 y 1:59: **+9 pts**.
+- **Los puntos se comienzan a generar después de 1 minuto de uso del baño.** Si sales antes de cumplir 1 minuto (0:00–0:59), ganas **0 pts**.
+- A partir del minuto 1, cada uso voluntario parte de **10 puntos** y pierdes **1 punto por cada minuto completo** que estés dentro del baño:
+  - Salir antes de 1:00 (0:00–0:59): **0 pts** (uso demasiado corto).
+  - Salir entre 1:00 y 1:59: **+9 pts** (los puntos ya se generan).
   - Salir a los 7 min (7:00–7:59): **+3 pts**.
   - Salir entre 9:00 y 9:59: **+1 pt**.
   - Salir a partir de 10:00: **0 pts**.
-- Los puntos solo se otorgan al marcar **«Salir del baño»** estando registrado. Las salidas forzadas desde «El baño ya está libre» no puntúan ni al ocupante ni a quien libera el baño.
+- Mientras estás dentro, la tarjeta del temporizador muestra «Los puntos se activan en mm:ss» durante el primer minuto; después, «Si sales ahora ganas +X puntos».
+- Los puntos solo se otorgan al marcar **«Salir del baño»** estando registrado y habiendo usado el baño al menos 1 minuto. Las salidas forzadas desde «El baño ya está libre» no puntúan ni al ocupante ni a quien libera el baño.
 - Los puntos son acumulativos entre usos y se guardan en `data/state.json` (y en el disco persistente si lo configuras en la nube).
 - La tabla **Mejores puntuaciones** es global: incluye a todos los usuarios registrados, ordenados por puntos totales; en caso de empate, por número de salidas anticipadas y luego por nombre. Los usuarios con 0 puntos también aparecen.
 - Cambiar de nombre **conserva los puntos** y actualiza la fila de la clasificación, el baño y la cola.
@@ -206,7 +209,7 @@ Las pruebas usan `node:test` (incluido en Node.js) y cubren:
 
 - Flujo completo de turnos, cola, prioridad, salida forzada, saltar turno, registro y renombrado.
 - Nombres únicos (sin distinguir mayúsculas, acentos ni espacios) y límite de 15 caracteres, incluidos emojis.
-- Puntuación con reloj simulado: 10 pts dentro del primer minuto, 7 pts a los 3 min 20 s, 1 pt a los 9 min 59 s, 0 pts a los 10 min; salidas forzadas sin puntos; clasificación, desempates y renombrado conservando puntos.
+- Puntuación con reloj simulado: 0 pts antes de 1 minuto (incluidos 30 s y 59,999 s), 9 pts entre 1:00 y 1:59, 7 pts a los 3 min 20 s, 1 pt a los 9 min 59 s y 0 pts a los 10 min; salidas forzadas sin puntos; clasificación, desempates y renombrado conservando puntos.
 - Validación de entradas, errores de la API y acciones que exigen registro.
 - Persistencia en disco de usuarios y puntos, recuperación tras reiniciar, archivo corrupto y migración de estados antiguos sin usuarios.
 - SSE en tiempo real: estado, clasificación, alarmas de 10/20/21 y cancelación de alarmas al salir o ser liberado.
@@ -222,8 +225,9 @@ bano-libre/
 ├─ public/
 │  ├─ index.html          Interfaz en español
 │  ├─ styles.css          Diseño adaptable (escritorio y móvil)
-│  ├─ app.js              Estado en tiempo real, turnos, sonido y notificaciones
-│  └─ icon.svg            Icono de la app
+│  ├─ app.js              Estado en tiempo real, turnos, puntos, sonido y notificaciones
+│  ├─ icon.svg            Icono de la app
+│  └─ license/            Iconos oficiales CC, BY, ND y placa BY-ND
 ├─ test/
 │  └─ server.test.js      Pruebas del servidor con node:test
 ├─ docs/                  Capturas para esta documentación
@@ -249,4 +253,23 @@ bano-libre/
 
 ## Licencia
 
-MIT.
+<p>
+  <a href="https://creativecommons.org/licenses/by-nd/4.0/" rel="license">
+    <img src="public/license/cc.svg" alt="CC" width="40" height="40">
+    <img src="public/license/by.svg" alt="BY" width="40" height="40">
+    <img src="public/license/nd.svg" alt="ND" width="40" height="40">
+  </a>
+</p>
+
+[![Licencia Creative Commons BY-ND 4.0](public/license/by-nd.svg)](https://creativecommons.org/licenses/by-nd/4.0/)
+
+**Baño Libre** es un proyecto protegido por la licencia **Creative Commons Atribución-SinDerivadas 4.0 Internacional (CC BY-ND 4.0)**.
+
+- **BY — Atribución:** debes dar el crédito correspondiente a **Multicore.cl** ([https://multicore.cl](https://multicore.cl)), proporcionar un enlace a la licencia e indicar si se realizaron cambios.
+- **ND — SinDerivadas:** si remezclas, transformas o creas a partir del material, no puedes distribuir el material modificado.
+- **Licencia:** https://creativecommons.org/licenses/by-nd/4.0/
+- **Resumen en español:** https://creativecommons.org/licenses/by-nd/4.0/deed.es
+- **Texto legal en español:** https://creativecommons.org/licenses/by-nd/4.0/legalcode.es
+- El texto legal completo se incluye en el archivo [`LICENSE`](LICENSE).
+
+Los iconos oficiales de Creative Commons (CC, BY y ND) se incluyen en `public/license/` para que la web funcione también sin conexión a internet. La misma información aparece en el pie de página de la aplicación.

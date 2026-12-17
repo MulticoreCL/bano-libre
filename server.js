@@ -22,6 +22,7 @@ const MAX_BODY_BYTES = 16 * 1024;
 const MAX_NAME_LENGTH = 15;
 const EARLY_EXIT_TARGET_MINUTES = 10;
 const POINTS_PER_MINUTE = 1;
+const MIN_POINTS_USE_MS = 60_000;
 const CLIENT_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
 const HEARTBEAT_MS = 20_000;
 const SSE_RETRY_MS = 2_500;
@@ -81,12 +82,14 @@ function nameKey(raw) {
 }
 
 /**
- * Puntos por salir antes de los 10 minutos: se empieza con 10 puntos y se
- * pierde 1 por cada minuto completo que se haya estado dentro del baño.
- * Salir dentro del primer minuto da 10 pts; a los 7 min da 3 pts; a los 10, 0.
+ * Puntos por salir antes de los 10 minutos, solo si se ha usado el baño al
+ * menos 1 minuto. A partir del minuto 1 se parte de 10 puntos y se pierde 1
+ * por cada minuto completo dentro: 1:00–1:59 da 9 pts, 7:xx da 3 pts,
+ * 9:xx da 1 pt y desde 10:00 no se gana nada. Menos de 1 minuto da 0 pts.
  */
 function pointsForExit(elapsedMs) {
   const ms = Number.isFinite(elapsedMs) ? Math.max(0, elapsedMs) : 0;
+  if (ms < MIN_POINTS_USE_MS) return 0;
   const minutesUsed = Math.floor(ms / 60_000);
   return Math.max(0, EARLY_EXIT_TARGET_MINUTES - minutesUsed) * POINTS_PER_MINUTE;
 }
@@ -365,6 +368,7 @@ function createApp(options = {}) {
       scoring: {
         earlyExitTargetMinutes: EARLY_EXIT_TARGET_MINUTES,
         pointsPerMinute: POINTS_PER_MINUTE,
+        minUseMs: MIN_POINTS_USE_MS,
       },
     };
   }
@@ -598,8 +602,9 @@ function createApp(options = {}) {
     let elapsedMs = null;
 
     if (!forced) {
-      // Salida voluntaria: puntúa según los minutos completos que falten para
-      // los 10 minutos. Las salidas forzadas por otra persona no dan puntos.
+      // Salida voluntaria: solo puntúa si el uso duró al menos 1 minuto, según
+      // los minutos completos que falten para los 10. Las salidas forzadas por
+      // otra persona no dan puntos.
       elapsedMs = Math.max(0, now() - current.startedAt);
       pointsEarned = pointsForExit(elapsedMs);
       if (pointsEarned > 0) {
@@ -992,6 +997,7 @@ module.exports = {
   DEFAULT_THRESHOLDS,
   EARLY_EXIT_TARGET_MINUTES,
   MAX_NAME_LENGTH,
+  MIN_POINTS_USE_MS,
   POINTS_PER_MINUTE,
   cleanName,
   createApp,

@@ -22,6 +22,7 @@
   const MAX_NAME_LENGTH = 15;
   const DEFAULT_EARLY_EXIT_TARGET_MINUTES = 10;
   const DEFAULT_POINTS_PER_MINUTE = 1;
+  const DEFAULT_MIN_POINTS_USE_MS = 60_000;
   const CLIENT_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
   const REFRESH_META_MS = 30_000;
 
@@ -124,12 +125,19 @@
     return Number.isFinite(value) && value > 0 ? value : DEFAULT_POINTS_PER_MINUTE;
   }
 
+  function minPointsUseMs() {
+    const value = state && state.scoring ? Number(state.scoring.minUseMs) : NaN;
+    return Number.isFinite(value) && value > 0 ? value : DEFAULT_MIN_POINTS_USE_MS;
+  }
+
   /**
    * Puntos que ganaría quien ocupa el baño si saliera ahora mismo. Debe coincidir
-   * con pointsForExit() del servidor: 10 pts menos 1 por cada minuto completo.
+   * con pointsForExit() del servidor: 0 antes de 1 minuto de uso; después,
+   * 10 pts menos 1 por cada minuto completo dentro.
    */
   function pointsIfExitNow(elapsedMs) {
     const ms = Math.max(0, Number.isFinite(elapsedMs) ? elapsedMs : 0);
+    if (ms < minPointsUseMs()) return 0;
     const minutesUsed = Math.floor(ms / 60_000);
     return Math.max(0, earlyExitTargetMinutes() - minutesUsed) * pointsPerMinute();
   }
@@ -777,7 +785,7 @@
     if (v.occupant) {
       if (v.iAmOccupant) {
         if (v.level >= 21) return 'Marca «Salir del baño» para detener la alarma y avisar a la siguiente persona.';
-        return 'Al terminar, pulsa «Salir del baño». Si sales antes de los 10 min, sumas puntos y pasas el turno.';
+        return 'Al terminar, pulsa «Salir del baño». Si llevas más de 1 min y sales antes de los 10, sumas puntos y pasas el turno.';
       }
 
       if (v.level >= 21) {
@@ -983,9 +991,22 @@
 
     els.heroPoints.hidden = false;
     const target = earlyExitTargetMinutes();
-    const points = pointsIfExitNow(v.elapsed);
+    const minUseMs = minPointsUseMs();
 
-    if (v.level >= 10 || points <= 0) {
+    if (v.level >= 10) {
+      els.heroPoints.dataset.state = 'none';
+      els.heroPointsText.textContent = `Ya no sumas puntos por este uso (límite: ${target} min)`;
+      return;
+    }
+
+    if (v.elapsed < minUseMs) {
+      els.heroPoints.dataset.state = 'waiting';
+      els.heroPointsText.textContent = `Los puntos se activan en ${formatClock(minUseMs - v.elapsed)}`;
+      return;
+    }
+
+    const points = pointsIfExitNow(v.elapsed);
+    if (points <= 0) {
       els.heroPoints.dataset.state = 'none';
       els.heroPointsText.textContent = `Ya no sumas puntos por este uso (límite: ${target} min)`;
     } else {
@@ -1010,7 +1031,7 @@
       els.myPointsDetail.textContent =
         mine.earlyExits > 0
           ? `${plural(mine.earlyExits, 'salida anticipada', 'salidas anticipadas')} · Los puntos se acumulan en tu perfil.`
-          : 'Aún no has sumado puntos. Sal antes de los 10 min para estrenarte.';
+          : 'Aún no has sumado puntos. Sal entre 1 y 10 min para estrenarte.';
     } else {
       els.myPoints.hidden = true;
     }
@@ -1657,7 +1678,15 @@
             duration: 6000,
           });
         } else {
-          showToast('info', 'Sin puntos esta vez', 'Para sumar puntos hay que salir antes de los 10 minutos.');
+          const elapsed = Number(result.elapsedMs);
+          const tooShort = Number.isFinite(elapsed) && elapsed < minPointsUseMs();
+          showToast(
+            'info',
+            'Sin puntos esta vez',
+            tooShort
+              ? 'Los puntos se comienzan a generar después de 1 minuto de uso del baño. Esta vez no sumaste.'
+              : 'Para sumar puntos hay que salir antes de los 10 minutos.'
+          );
         }
       } else if (action === 'force-exit' && result.forced) {
         showToast('success', 'Baño liberado', 'El siguiente turno ya está disponible.');
